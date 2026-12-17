@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { runOpenRouter, transcript, type ChatMessage } from "./lib/agent";
 import { helper, runClaude } from "./lib/helper";
 import { runtime } from "./lib/runtime";
@@ -12,6 +12,7 @@ import Chat from "./components/Chat";
 import PreviewPanel from "./components/PreviewPanel";
 import SettingsModal, { type SettingsFocus } from "./components/SettingsModal";
 import NewDashboardModal from "./components/NewDashboardModal";
+import Splitter, { useStoredSize } from "./components/Splitter";
 
 /** Read the dandiset back out of a project's src/dashboard.config.ts (e.g. after importing from figpack). */
 function dandisetFromFiles(files: Record<string, string>): { dandisetId: string; version: string } {
@@ -35,6 +36,10 @@ export default function App() {
   const [publishError, setPublishError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const rt = useSyncExternalStore(runtime.subscribe, runtime.getState);
+  // Pane sizes (drag the dividers; remembered in this browser)
+  const [sidebarW, setSidebarW, resetSidebarW] = useStoredSize("sidebar", () => 220);
+  const [chatW, setChatW, resetChatW] = useStoredSize("chat", () => 400);
+  const [previewH, setPreviewH, resetPreviewH] = useStoredSize("previewHeight", () => Math.round(window.innerHeight * 0.5));
   const link = useSyncExternalStore(helper.subscribe, helper.getState);
 
   const projectRef = useRef<Project | null>(null);
@@ -351,7 +356,41 @@ export default function App() {
   const sandboxUp = !!project && rt.projectId === project.id && rt.status !== "idle" && rt.status !== "booting";
 
   return (
-    <div className="app">
+    <div
+      className="app"
+      style={{ "--sidebar-w": `${sidebarW}px`, "--chat-w": `${chatW}px`, "--preview-h": `${previewH}px` } as CSSProperties}
+    >
+      <Splitter
+        direction="x"
+        className="split-sidebar"
+        label="Sidebar width"
+        value={sidebarW}
+        min={150}
+        max={() => Math.min(420, window.innerWidth - chatW - 320)}
+        onChange={setSidebarW}
+        onReset={resetSidebarW}
+      />
+      <Splitter
+        direction="x"
+        className="split-chat"
+        label="Chat width"
+        value={chatW}
+        min={280}
+        max={() => window.innerWidth - sidebarW - 320}
+        onChange={setChatW}
+        onReset={resetChatW}
+      />
+      <Splitter
+        direction="y"
+        className="split-preview"
+        label="Preview height"
+        value={previewH}
+        min={160}
+        max={() => window.innerHeight - 200}
+        invert
+        onChange={setPreviewH}
+        onReset={resetPreviewH}
+      />
       <Sidebar
         projects={projects}
         currentId={project?.id ?? null}

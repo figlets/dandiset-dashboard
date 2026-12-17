@@ -221,34 +221,73 @@ function ScreenshotMessage({ parts }: { parts: ContentPart[] }) {
   );
 }
 
+/** The call itself, for the expanded row: the command, the file and what changed, or the arguments. */
+function callText(name: string, args: Record<string, unknown>): string {
+  const clip = (v: unknown, n = 1500) => {
+    const t = typeof v === "string" ? v : JSON.stringify(v);
+    return t.length > n ? `${t.slice(0, n)}… (${t.length.toLocaleString()} characters)` : t;
+  };
+  switch (name) {
+    case "run_command":
+      return `$ ${args.command ?? ""}`;
+    case "write_file":
+      return `${args.path}\n(${String(args.content ?? "").length.toLocaleString()} characters, ${String(args.content ?? "").split("\n").length} lines)`;
+    case "edit_file":
+      return `${args.path}\n\nreplace:\n${clip(args.old_string)}\n\nwith:\n${clip(args.new_string)}`;
+    default: {
+      const entries = Object.entries(args);
+      if (!entries.length) return "";
+      if (entries.length === 1 && typeof entries[0][1] !== "object") return `${entries[0][0]}: ${clip(entries[0][1])}`;
+      return JSON.stringify(Object.fromEntries(entries.map(([k, v]) => [k, typeof v === "string" ? clip(v, 500) : v])), null, 2);
+    }
+  }
+}
+
 function ToolRow({ call, result, live }: { call: ToolCall; result?: string; live: boolean }) {
   const [open, setOpen] = useState(false);
   let detail = "";
+  let args: Record<string, unknown> | null = null;
   try {
-    const args = JSON.parse(call.function.arguments || "{}");
+    const a = JSON.parse(call.function.arguments || "{}");
+    args = a;
     detail =
-      (call.function.name === "nwb_read" ? `${args.path ?? ""}` : undefined) ??
-      args.path ??
-      args.command ??
-      args.glob ??
-      (call.function.name === "bake_data" ? `data/${args.name}.json` : undefined) ??
-      (call.function.name === "measure_performance" ? `${args.route ?? "#/"}${args.build ? " (build)" : ""}` : undefined) ??
-      (["zarr_info", "nifti_header", "dandi_read_text"].includes(call.function.name) ? String(args.asset ?? "").split("/").pop() : undefined) ??
-      (call.function.name === "nwb_tree" ? `${String(args.asset ?? "").slice(0, 8)}… ${args.root ?? ""}` : undefined) ??
-      (call.function.name === "interact_preview" ? [args.action, args.ref ?? args.selector, args.text].filter(Boolean).join(" ") : "");
+      (call.function.name === "nwb_read" ? `${a.path ?? ""}` : undefined) ??
+      a.path ??
+      a.command ??
+      a.glob ??
+      (call.function.name === "bake_data" ? `data/${a.name}.json` : undefined) ??
+      (call.function.name === "measure_performance" ? `${a.route ?? "#/"}${a.build ? " (build)" : ""}` : undefined) ??
+      (["zarr_info", "nifti_header", "dandi_read_text"].includes(call.function.name) ? String(a.asset ?? "").split("/").pop() : undefined) ??
+      (call.function.name === "nwb_tree" ? `${String(a.asset ?? "").slice(0, 8)}… ${a.root ?? ""}` : undefined) ??
+      (call.function.name === "interact_preview" ? [a.action, a.ref ?? a.selector, a.text].filter(Boolean).join(" ") : "");
   } catch {
     /* still streaming */
   }
+  const full = args ? callText(call.function.name, args) : "";
+  // The tooltip: the whole detail (it is cut off with … in the row), or the call when there is no detail.
+  const tip = (full.length > 600 ? full.slice(0, 600) + "…" : full) || detail || undefined;
   const failed = result != null && /^(Error|Refused)|exit code: (?!0\b)/.test(result);
   const state = result == null ? (live ? "pending" : "cancelled") : failed ? "failed" : "done";
+  const canOpen = result != null || !!full;
   return (
     <div className={`tool ${state}`}>
-      <button className="tool-head" onClick={() => setOpen(!open)} disabled={result == null}>
+      <button className="tool-head" onClick={() => setOpen(!open)} disabled={!canOpen} title={tip} aria-expanded={open}>
         <span className="tool-icon">{state === "pending" ? "◌" : state === "failed" ? "!" : "✓"}</span>
         <span className="tool-label">{TOOL_LABELS[call.function.name] ?? call.function.name}</span>
         {detail && <code className="tool-detail">{detail}</code>}
       </button>
-      {open && result != null && <pre className="tool-result">{result}</pre>}
+      {open && (
+        <div className="tool-body">
+          {full && (
+            <>
+              <div className="tool-section">Call</div>
+              <pre className="tool-call">{full}</pre>
+            </>
+          )}
+          <div className="tool-section">Output</div>
+          <pre className="tool-result">{result ?? (state === "pending" ? "Running…" : "No output (cancelled).")}</pre>
+        </div>
+      )}
     </div>
   );
 }

@@ -4,6 +4,7 @@ import { runtime, type RuntimeState } from "../lib/runtime";
 import { setPreviewFrame } from "../lib/preview";
 import type { FileMap } from "../lib/template";
 import { expiryLabel, manageUrl, type FigpackPublish } from "../lib/figpack";
+import Splitter, { useStoredSize } from "./Splitter";
 
 type Tab = "preview" | "code" | "terminal";
 
@@ -237,9 +238,21 @@ export default function PreviewPanel(props: Props) {
 function CodeView({ files }: { files: FileMap }) {
   const paths = Object.keys(files).sort();
   const [selected, setSelected] = useState<string | null>(null);
+  const [listW, setListW, resetListW] = useStoredSize("fileList", () => 220);
   const current = selected && files[selected] != null ? selected : paths.find((p) => p.endsWith("App.tsx")) ?? paths[0];
   return (
-    <div className="pane code-view">
+    <div className="pane code-view" style={{ gridTemplateColumns: `${listW}px 1fr` }}>
+      <Splitter
+        direction="x"
+        className="split-files"
+        label="File list width"
+        value={listW}
+        min={120}
+        max={() => 600}
+        onChange={setListW}
+        onReset={resetListW}
+        style={{ left: listW - 3 }}
+      />
       <ul className="file-list">
         {paths.map((p) => (
           <li key={p} className={p === current ? "active" : ""} onClick={() => setSelected(p)} title={p}>
