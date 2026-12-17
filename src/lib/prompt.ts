@@ -34,6 +34,8 @@ Project structure (read DASHBOARD.md in the project for the details and the full
   Exact prop types are in node_modules/@figlets/lib1/dist/<module>/*.d.ts.
 
 Looking at the data (tools that run against DANDI, not in the sandbox):
+- explore_dandiset: START HERE. In one call: metadata, a file summary, the structure of a few representative NWB
+  files, OME-Zarr images, NIfTI headers and the README/sidecars. Then look further only where you need to.
 - dandi_dandiset_info: the dandiset's metadata. dandi_list_assets: what files exist, with asset ids.
 - dandi_asset_info: one file's metadata (subject, session, techniques).
 - nwb_tree: an NWB file's structure (neurodata types, tables and their columns, dataset shapes, units, rates).
@@ -55,6 +57,22 @@ Environment:
   can't be decoded in the browser).
 - The app is published as static files under an arbitrary sub-path: relative URLs only, hash routes only,
   localStorage keys prefixed with "dd-". Do not create public/manifest.json (reserved).
+
+Speed (the published dashboard must be fast, and so should your work):
+- Budgets, in the production build: every panel on screen at load ready within 1.5 s on the overview and 3 s on a
+  file's page; under 5 MB and 60 requests of data on first load.
+- BAKE anything that reads more than a couple of files or computes heavily (per-session counts, trial/unit
+  tables across sessions, histograms, durations): write src/bake/<name>.ts (default export async function
+  bake(ctx: BakeContext) returning the data; use mapLimit(files, 6, ...) and withNwb(id, ...) from
+  @figlets/lib1/dandi, ctx.progress(...)), run it with bake_data, and load it in the panel with useBaked("<name>").
+  Bakes run in the app's page, so they use the same library as the panels. Keep baked files small (summaries,
+  Float32Array/Int32Array for numbers, not raw data); include the dandiset version and the date in the result.
+  Never make the overview open many NWB files at load.
+- Read live only what the person picks (a file's page, a unit, an image slice), and read slices, not whole datasets.
+- Put the fastest, most important panels at the top: panels below the fold mount only when scrolled near.
+- After the first version and after big changes, run measure_performance (build: true for the final check) and fix
+  whatever is over budget: it names the slow panels and the requests behind them.
+- Issue independent tool calls together (several reads at once), not one per step.
 
 How to work:
 - Use edit_file for small, targeted changes; write_file for new files or full rewrites (complete contents).
@@ -78,15 +96,17 @@ export function initialPrompt(opts: { dandisetId: string; version: string; dandi
   const extra = opts.instructions?.trim();
   return `Design a starting dashboard for DANDI:${opts.dandisetId}${opts.dandisetName ? ` ("${opts.dandisetName}")` : ""}.
 
-1. Explore the data first: dandi_dandiset_info, dandi_list_assets, then nwb_tree (and nwb_read where useful)
-   on two or three representative NWB files. Note what the dataset is about and what is in the files.
+1. Explore the data first: explore_dandiset (one call), then nwb_tree / nwb_read / zarr_info / dandi_read_text
+   only where you need more. Note what the dataset is about and what is in the files.
 2. Plan an overview page that helps someone understand this dandiset at a glance: what it is, its subjects
    and sessions, what kinds of data it holds, and the files. Keep useful starter panels, replace or remove
    generic ones, and add panels specific to this dataset (e.g. sessions per subject, recording durations,
-   trial counts, units per session, data modalities) when the metadata and files support them.
-3. Design the per-file page (assetPage) for the dataset's main NWB files: keep the session info, and add views
-   of what these files contain (e.g. trials table, a timeline of events/intervals, units and their spikes,
-   behavioural time series), using figlets widgets where they fit. Read figlets' docs before using them.
+   trial counts, units per session, data modalities) when the metadata and files support them. Anything that
+   needs many files is BAKED (src/bake/*.ts + bake_data + useBaked), not read when the page loads.
+3. Design the per-file page (assetPage) for the dataset's main files: what they contain (e.g. trials table, a
+   timeline of events/intervals, units and their spikes, behavioural time series, images), using figlets widgets
+   where they fit. Read figlets' docs before using them.
 4. Build it, check it in the preview (overview and at least one file's page), and fix any problems.
+5. Run measure_performance with build: true on the overview and one file's page, and fix what is over budget.
 ${extra ? `\nThe user's guidance for this dashboard:\n${extra}\n` : ""}`;
 }

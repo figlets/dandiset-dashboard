@@ -371,3 +371,43 @@ export async function readTextText(dandisetId: string, version: string, ref: str
   const t = await r.text();
   return t.length > maxChars ? t.slice(0, maxChars) + `\n…(truncated; ${t.length} characters in all)` : t;
 }
+
+// ---- one-call exploration ----
+
+/**
+ * Everything the agent needs to start designing, in one call and in parallel: the dandiset's metadata,
+ * a summary of its files, the structure of a few representative NWB files (spread over the listing),
+ * OME-Zarr images and NIfTI headers, and the small documentation files (README, dataset_description,
+ * participants, a sidecar).
+ */
+export async function exploreDandisetText(id: string, version: string): Promise<string> {
+  const [info, files] = await Promise.all([dandisetInfoText(id, version), listAssetsText(id, version, { limit: 40 })]);
+  const { assets } = await listAssets(id, version, undefined, 5000);
+  const pick = <T,>(xs: T[], n: number) => (xs.length <= n ? xs : Array.from({ length: n }, (_, i) => xs[Math.round((i * (xs.length - 1)) / (n - 1))]));
+  const nwb = pick(assets.filter((a) => a.path.endsWith(".nwb")), 3);
+  const zarr = pick(assets.filter((a) => a.path.endsWith(".ome.zarr")), 2);
+  const nii = pick(assets.filter((a) => /\.nii(\.gz)?$/.test(a.path)), 1);
+  const isSidecar = (p: string) => p.includes("/") && /_\w+\.json$/.test(p); // e.g. sub-01/anat/sub-01_T2w.json
+  const topDocs = assets.filter((a) => /^(README(\.\w+)?|dataset_description\.json|participants\.tsv|samples\.tsv|CHANGES)$/i.test(a.path));
+  const sidecar = assets.find((a) => isSidecar(a.path));
+  const docs = [...topDocs, ...(sidecar ? [sidecar] : [])].slice(0, 6);
+  const settle = async (label: string, p: Promise<string>, max = 6000) => {
+    try {
+      const t = await p;
+      return `### ${label}\n${t.length > max ? t.slice(0, max) + "\n…(truncated)" : t}`;
+    } catch (e) {
+      return `### ${label}\n(failed: ${(e as Error)?.message ?? e})`;
+    }
+  };
+  const parts = await Promise.all([
+    ...nwb.map((a) => settle(`NWB structure: ${a.path}`, nwbTreeText(id, version, a.asset_id, "/", 3, 160), 7000)),
+    ...zarr.map((a) => settle(`OME-Zarr: ${a.path}`, zarrInfoText(id, version, a.asset_id))),
+    ...nii.map((a) => settle(`NIfTI: ${a.path}`, niftiHeaderText(id, version, a.asset_id))),
+    ...docs.map((a) => settle(`File: ${a.path}`, readTextText(id, version, a.asset_id, 3000), 3200)),
+  ]);
+  return [
+    "## Dandiset", info, "", "## Files", files, "",
+    parts.length ? "## Representative files (look at more with nwb_tree / zarr_info / dandi_read_text as needed)" : "",
+    ...parts,
+  ].join("\n");
+}

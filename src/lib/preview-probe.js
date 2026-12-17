@@ -1,7 +1,8 @@
 // Injected into every preview page (WebContainer setPreviewScript) so the dashboard builder's agents
 // can see and use the running app. Runs as a classic script before the app's own scripts.
 // It answers requests from its parent frame (the the dashboard builder tab) only:
-//   { __appBuilderProbe: "req", id, cmd: "snapshot" | "screenshot" | "interact" | "logs", args }
+//   { __appBuilderProbe: "req", id, cmd: "snapshot" | "screenshot" | "interact" | "logs" | "ping" | "perf" | "bake", args }
+// and, while a bake runs, sends { __appBuilderProbe: "progress", id, fraction?, note?, log? }
 // and replies with { __appBuilderProbe: "res", id, ok, result | error }.
 (function () {
   if (window.__appBuilderProbeInstalled) return;
@@ -250,6 +251,98 @@
     return new Promise(function (res) { setTimeout(res, waitMs); }).then(snapshot);
   }
 
+  // ---- page speed: long tasks from the start, then a report once the page has settled ----
+  var longTasks = { count: 0, ms: 0 };
+  try {
+    new PerformanceObserver(function (list) {
+      list.getEntries().forEach(function (e) { longTasks.count++; longTasks.ms += e.duration; });
+    }).observe({ type: "longtask", buffered: true });
+  } catch (e) { /* not supported */ }
+
+  function onScreen(el) {
+    var r = el.getBoundingClientRect();
+    return r.bottom > 0 && r.top < window.innerHeight && r.width > 0;
+  }
+
+  /** Wait until every panel on screen is ready and no new requests started for quietMs, then report. */
+  function perf(a) {
+    a = a || {};
+    var timeout = a.timeoutMs || 60000, quiet = a.quietMs || 1500, t0 = Date.now();
+    var lastCount = -1, lastChange = Date.now();
+    return new Promise(function (resolve) {
+      (function tick() {
+        var cells = Array.prototype.slice.call(document.querySelectorAll("[data-panel]"));
+        // Panels that report their state (figlets' DashboardGrid) and are on screen must be ready; others aren't tracked.
+        var waiting = cells.filter(function (c) {
+          return onScreen(c) && (c.dataset.state === "loading" || c.dataset.state === "deferred");
+        }).length;
+        // Activity: the page's own requests, plus figlets' counters (NWB reads happen in workers, invisible here).
+        var net = window.__figletsNet;
+        var n = performance.getEntriesByType("resource").length + (net ? net.total.requests * 1e6 + net.total.bytes : 0);
+        if (n !== lastCount) { lastCount = n; lastChange = Date.now(); }
+        var settled = waiting === 0 && Date.now() - lastChange > quiet && document.readyState === "complete";
+        if (settled || Date.now() - t0 > timeout) resolve(perfReport(!settled));
+        else setTimeout(tick, 200);
+      })();
+    });
+  }
+
+  function perfReport(timedOut) {
+    var nav = performance.getEntriesByType("navigation")[0] || {};
+    var mark = function (name) {
+      var m = performance.getEntriesByName(name, "mark")[0];
+      return m ? Math.round(m.startTime) : null;
+    };
+    var panels = Array.prototype.slice.call(document.querySelectorAll("[data-panel]")).map(function (c) {
+      var id = c.getAttribute("data-panel");
+      var title = c.querySelector(".fg-panel-hd");
+      return {
+        id: id,
+        title: title ? title.textContent.trim().slice(0, 80) : id,
+        state: c.dataset.state || "unknown",
+        onScreen: onScreen(c),
+        start: mark("fg:panel-start:" + id),
+        ready: mark("fg:panel-ready:" + id),
+      };
+    });
+    var resources = performance.getEntriesByType("resource").map(function (e) {
+      var host = "";
+      try { host = new URL(e.name).host; } catch (x) { /* data: etc. */ }
+      return {
+        url: e.name.slice(0, 300), host: host, type: e.initiatorType, start: Math.round(e.startTime),
+        ms: Math.round(e.duration), bytes: e.transferSize || e.encodedBodySize || 0,
+      };
+    });
+    var mem = performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1e6) : null;
+    return {
+      url: location.href, origin: location.host, timedOut: timedOut, settledAt: Math.round(performance.now()),
+      nav: { domContentLoaded: Math.round(nav.domContentLoadedEventEnd || 0), load: Math.round(nav.loadEventEnd || 0) },
+      panels: panels, resources: resources, net: window.__figletsNet || null,
+      longTasks: { count: longTasks.count, ms: Math.round(longTasks.ms) }, heapMB: mem,
+    };
+  }
+
+  // ---- baking: run one of the project's bake modules (src/bake/<name>.ts) here, in the app's own page ----
+  function bake(a, progress) {
+    var name = String((a && a.name) || "");
+    if (!/^[\w-]+$/.test(name)) return Promise.reject(new Error("Bad bake name: " + name));
+    var logs = [], t0 = performance.now();
+    var url = location.origin + "/src/bake/" + name + ".ts?t=" + Date.now();
+    return import(url).then(function (mod) {
+      var fn = mod["default"] || mod.bake;
+      if (typeof fn !== "function") throw new Error("src/bake/" + name + ".ts must export a default async function bake(ctx)");
+      var ctx = {
+        log: function (m) { logs.push(String(m)); if (logs.length > 2000) logs.splice(0, logs.length - 2000); progress({ log: String(m) }); },
+        progress: function (f, note) { progress({ fraction: Number(f) || 0, note: note == null ? undefined : String(note) }); },
+      };
+      return Promise.resolve(fn(ctx)).then(function (result) {
+        return { result: result, logs: logs, ms: Math.round(performance.now() - t0) };
+      });
+    }, function (err) {
+      throw new Error("Could not load src/bake/" + name + ".ts: " + ((err && err.message) || err));
+    });
+  }
+
   // ---- messaging ----
   window.addEventListener("message", function (e) {
     var m = e.data;
@@ -266,6 +359,12 @@
         if (m.cmd === "interact") return interact(m.args);
         if (m.cmd === "logs") return logs.slice(-(m.args && m.args.n || 100));
         if (m.cmd === "ping") return { url: location.href };
+        if (m.cmd === "perf") return perf(m.args);
+        if (m.cmd === "bake") return bake(m.args, function (p) {
+          p.__appBuilderProbe = "progress";
+          p.id = m.id;
+          e.source.postMessage(p, e.origin === "null" ? "*" : e.origin);
+        });
         throw new Error("Unknown command " + m.cmd);
       })
       .then(function (result) { reply({ ok: true, result: result }); },

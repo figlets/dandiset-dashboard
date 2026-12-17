@@ -27,6 +27,12 @@ export type ChatMessage =
 
 const MAX_STEPS = 60;
 
+/** Tools that only read, so several can run at once. */
+const READ_ONLY = new Set([
+  "list_files", "read_file", "get_dev_server_logs", "explore_dandiset", "dandi_dandiset_info", "dandi_list_assets",
+  "dandi_asset_info", "nwb_tree", "nwb_read", "zarr_info", "nifti_header", "dandi_read_text",
+]);
+
 /** Convert stored history into what the API accepts (drop UI-only fields and empty turns). */
 function toApiMessages(history: ChatMessage[], system: string) {
   const out: unknown[] = [{ role: "system", content: system }];
@@ -178,15 +184,24 @@ export async function runOpenRouter(opts: RunAgentOptions & { apiKey: string; mo
       if (!msg.tool_calls?.length) return history;
 
       const images: string[] = [];
-      for (const call of msg.tool_calls) {
-        if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+      const exec = async (call: ToolCall) => {
         const args = parseArgs(call.function.arguments);
-        const { result, changed, image } =
-          typeof args === "string" ? { result: args, changed: false, image: undefined } : await executeTool(call.function.name, args, opts.tools);
-        history.push({ role: "tool", tool_call_id: call.id, content: result });
-        if (image) images.push(image);
+        return typeof args === "string" ? { result: args, changed: false, image: undefined } : executeTool(call.function.name, args, opts.tools);
+      };
+      // Runs of read-only calls (exploring data, reading files) go out together; anything else in order.
+      const calls = msg.tool_calls;
+      for (let i = 0; i < calls.length; ) {
+        if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+        let j = i + 1;
+        if (READ_ONLY.has(calls[i].function.name)) while (j < calls.length && READ_ONLY.has(calls[j].function.name)) j++;
+        const results = await Promise.all(calls.slice(i, j).map(exec));
+        results.forEach(({ result, changed, image }, k) => {
+          history.push({ role: "tool", tool_call_id: calls[i + k].id, content: result });
+          if (image) images.push(image);
+          if (changed) onFilesChanged();
+        });
         emit();
-        if (changed) onFilesChanged();
+        i = j;
       }
       // Tool results are text-only for many providers, so screenshots follow as a user message.
       if (images.length) {

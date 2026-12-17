@@ -82,12 +82,36 @@ own (`cd template && npm install && npm run dev` shows the starter dashboard for
   [lib1's catalog](https://github.com/figlets/lib1/blob/main/docs/catalog.md) and the example
   dashboard `examples/dandiset-mri` there.
 
+## Speed
+
+Published dashboards should show what's on screen within about a second, and designing one should be quick.
+
+- **Baked data.** Anything that reads many files (a survey of every session, per-unit statistics) is
+  computed once while designing: the agent writes `src/bake/<name>.ts`, runs it with `bake_data` (in the
+  app's own page, so it uses the same figlets code as the panels), and the result is saved as
+  `public/data/<name>.json` (typed arrays stored as bytes; 10 MB per file, 25 MB in all), which panels load
+  with `useBaked("<name>")` and which publishes with the app. Example: DANDI:000232's survey of 179 NWB
+  files bakes in about 25 s to 10 kB; the overview then needs 3 data requests (65 kB) and is ready in 0.5 s.
+- **Measured, with budgets.** `measure_performance` loads a page fresh (dev server, or the production
+  build) and reports when each on-screen panel got its content, what was downloaded, the slowest requests
+  and main-thread blocking, against budgets (overview ready in 1.5 s, a file's page in 3 s, < 5 MB and 60
+  data requests). It uses figlets' per-panel timing marks and download counters.
+- **figlets does the rest** (lib1 0.3.0): panels mount when scrolled near; the asset list loads its pages in
+  parallel; hovering a file starts opening it; OME-Zarr reads merge nearby byte ranges and keep them in the
+  browser's Cache Storage.
+- **A faster design loop.** Installed `node_modules` are kept per set of dependencies in IndexedDB (a
+  compressed WebContainer snapshot), so reopening a dashboard, or creating another from the same template,
+  is ready in ~3 s instead of running `npm install` (20 s to 2 min). `explore_dandiset` gathers the metadata,
+  file summary, a few NWB structures, images and docs in one call (1–3 s). With OpenRouter, read-only tool
+  calls run in parallel.
+
 ## The agent's tools
 
 Shared by both backends ([`src/lib/tools.ts`](src/lib/tools.ts)):
 
 - Sandbox: `list_files`, `read_file`, `write_file`, `edit_file`, `delete_file`, `run_command`,
   `get_dev_server_logs`, `view_preview` (text outline + screenshot), `interact_preview`.
+- Speed: `explore_dandiset` (everything to start designing, in one call), `bake_data`, `measure_performance`.
 - Data (run in the page): `dandi_dandiset_info`, `dandi_list_assets`, `dandi_asset_info`, `nwb_tree`
   (an NWB file's structure via figlets' `RemoteH5`), `nwb_read` (a few values of a dataset), `zarr_info`
   (an OME-Zarr image's pyramid, axes, channels and intensities), `nifti_header`, `dandi_read_text`

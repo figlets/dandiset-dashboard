@@ -14,8 +14,8 @@ const TEMPLATE: FileMap = Object.fromEntries(
 
 // ---- figlets: not on npm; versions.json names the current release (a jsDelivr URL npm can fetch in a WebContainer) ----
 const FIGLETS_SITE = "https://figlets.github.io/lib1";
-const FIGLETS_FALLBACK = "https://cdn.jsdelivr.net/gh/figlets/lib1@v0.2.0/releases/figlets-lib1-0.2.0.tgz";
-const MIN_FIGLETS = [0, 2, 0];
+const FIGLETS_FALLBACK = "https://cdn.jsdelivr.net/gh/figlets/lib1@v0.3.0/releases/figlets-lib1-0.3.0.tgz";
+const MIN_FIGLETS = [0, 3, 0];
 let figletsUrl: Promise<string> | null = null;
 
 function atLeast(url: string, min: number[]): boolean {
@@ -34,7 +34,7 @@ export function figletsInstallUrl(): Promise<string> {
       fetch(`${FIGLETS_SITE}/versions.json`, { cache: "no-store" })
         .then((r) => (r.ok ? r.json() : Promise.reject()))
         .then((v: { install?: string }) => v.install || Promise.reject())
-        // The template imports @figlets/lib1/dandi and /volume, new in 0.2.0: never install an older release.
+        // The template and the agent rely on lib1 0.3.0 (dandi, volume, baked data): never install an older release.
         .then((url) => (atLeast(url, MIN_FIGLETS) ? url : Promise.reject())),
       new Promise<string>((_, reject) => setTimeout(reject, 4000)),
     ]).catch(() => FIGLETS_FALLBACK);

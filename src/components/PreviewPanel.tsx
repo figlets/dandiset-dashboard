@@ -88,6 +88,7 @@ export default function PreviewPanel(props: Props) {
         >
           <span className="dot" />
           {STATUS_TEXT[rt.status]}
+          {!rt.activity && rt.note && rt.status === "ready" && <span className="status-activity">· {rt.note}</span>}
           {rt.activity && rt.status === "ready" && (
             <span className="status-activity">
               · {rt.activity.length > 28 ? rt.activity.slice(0, 27) + "…" : rt.activity}

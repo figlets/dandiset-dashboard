@@ -64,6 +64,40 @@ A complete example: `node_modules/@figlets/lib1/examples/dandiset-mri` (an MRI O
 Read big things lazily: list assets once (cached), open NWB files and images only on the pages that
 need them, read slices of large datasets (`read(path, { slice: [0, 10000] })`), never whole recordings.
 
+## Speed: baked data
+
+A published dashboard should show what's on screen within about a second. Reading many files at load
+(e.g. opening every NWB file to count trials) makes it slow. Compute such things once, while designing, and
+ship the result as a small file:
+
+```ts
+// src/bake/sessions.ts: run with the bake_data tool; writes public/data/sessions.json
+import { listAssets, mapLimit, withNwb, type BakeContext } from "@figlets/lib1/dandi";
+import { DASHBOARD } from "../dashboard.config";
+
+export default async function bake(ctx: BakeContext) {
+  const files = (await listAssets(DASHBOARD.dandisetId, DASHBOARD.version)).filter((a) => a.path.endsWith(".nwb"));
+  const sessions = await mapLimit(files, 6, (a) =>
+    withNwb(a.asset_id, async (h5) => {
+      const start = await h5.tryRead<Float64Array>("/intervals/trials/start_time");
+      return { asset_id: a.asset_id, path: a.path, trials: start?.length ?? 0 };
+    }),
+    (done, total) => ctx.progress(done / total),
+  );
+  return { version: DASHBOARD.version, bakedAt: new Date().toISOString(), sessions };
+}
+```
+
+```tsx
+// in a panel
+const baked = useBaked<{ sessions: { path: string; trials: number }[] }>("sessions");
+return <Loaded state={baked}>{(b) => <BarList items={b.sessions.map((s) => ({ label: s.path, value: s.trials }))} />}</Loaded>;
+```
+
+Return compact data (summaries; `Float32Array` / `Int32Array` for numbers, which are stored as bytes).
+Limits: 10 MB per file, 25 MB in all. Panels below the fold mount only when scrolled near, so put the
+fastest, most important ones first. `measure_performance` reports how fast a page is and what it downloads.
+
 ## Files from other sites (videos, images, audio)
 
 The page runs cross-origin isolated (COEP) in the builder's preview. `fetch()` of DANDI and S3 works,

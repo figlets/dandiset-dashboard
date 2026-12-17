@@ -3,7 +3,10 @@
 // this tab: on the sandbox (files, shell, preview) or against the DANDI API.
 import { runtime } from "./runtime";
 import { formatSnapshot, interactPreview, screenshotPreview, snapshotPreview, type InteractArgs } from "./preview";
-import { assetMetaText, dandisetInfoText, listAssetsText, niftiHeaderText, nwbReadText, nwbTreeText, readTextText, zarrInfoText } from "./dandi";
+import { assetMetaText, dandisetInfoText, exploreDandisetText, fmtBytes, listAssetsText, niftiHeaderText, nwbReadText, nwbTreeText, readTextText, zarrInfoText } from "./dandi";
+import { bakeInPreview } from "./preview";
+import { measurePage } from "./perf";
+import { encodeBaked } from "@figlets/lib1/dandi";
 
 export interface ToolDef {
   name: string;
@@ -68,6 +71,34 @@ export const TOOLS: ToolDef[] = [
       },
       ["action"],
     ),
+  },
+  {
+    name: "explore_dandiset",
+    description:
+      "Start here when designing: in one call, the dandiset's metadata, a summary of its files, the structure of a few representative NWB files, " +
+      "its OME-Zarr images and NIfTI headers, and its documentation files (README, dataset_description, participants, a sidecar).",
+    parameters: obj(),
+  },
+  {
+    name: "bake_data",
+    description:
+      "Run src/bake/<name>.ts (its default export: async function bake(ctx) returning JSON-able data; typed arrays are stored compactly) " +
+      "in the running app's page, and save the result as public/data/<name>.json, which panels load with useBaked(\"<name>\") from @figlets/lib1/dandi. " +
+      "Use it for anything that reads many files or computes heavily (a survey of every session, per-unit statistics, histograms), so the published " +
+      "dashboard loads one small file instead. Reports time, size and the shape of the result. Limits: 10 MB per file, 25 MB in all.",
+    parameters: obj({ name: str("The bake module's name: src/bake/<name>.ts, letters, digits, - and _") }, ["name"]),
+  },
+  {
+    name: "measure_performance",
+    description:
+      "Load a page of the dashboard fresh in the preview and report how fast it is: when each panel on screen got its content, data downloaded " +
+      "(requests and bytes by kind), the slowest requests, main-thread blocking, and whether it meets the budgets. Use build: true for numbers like " +
+      "the published dashboard's (builds first, ~20 s).",
+    parameters: obj({
+      route: str('Hash route, e.g. "#/" (default) or "#/asset/<asset_id>"'),
+      build: { type: "boolean", description: "Measure the production build instead of the dev server" },
+      timeout_s: num("Give up waiting after this many seconds (default 60)"),
+    }),
   },
   {
     name: "dandi_dandiset_info",
@@ -226,6 +257,12 @@ export async function executeTool(name: string, args: Record<string, any>, ctx: 
           result: await nwbReadText(ctx.dandisetId, ctx.version, String(args.asset), String(args.path), Number(args.start) || 0, Number(args.count) || 20),
           changed: false,
         };
+      case "explore_dandiset":
+        return { result: truncate(await exploreDandisetText(ctx.dandisetId, ctx.version), 60_000), changed: false };
+      case "bake_data":
+        return await bake(String(args.name ?? ""));
+      case "measure_performance":
+        return { result: await measurePage({ route: args.route, build: !!args.build, timeoutS: Number(args.timeout_s) || undefined }), changed: false };
       case "zarr_info":
         return { result: await zarrInfoText(ctx.dandisetId, ctx.version, String(args.asset)), changed: false };
       case "nifti_header":
@@ -247,4 +284,67 @@ export function parseArgs(raw: string): Record<string, any> | string {
   } catch {
     return `Error: arguments were not valid JSON: ${raw.slice(0, 200)}`;
   }
+}
+
+// ---- baking ----
+
+const BAKE_FILE_MAX = 10e6;
+const BAKE_TOTAL_MAX = 25e6;
+
+/** Describe a value's shape briefly: keys, array lengths, typed array types. */
+function shapeOf(v: unknown, depth = 0): string {
+  if (v === null || v === undefined) return String(v);
+  if (ArrayBuffer.isView(v)) return `${v.constructor.name}(${(v as unknown as ArrayLike<number>).length})`;
+  if (Array.isArray(v)) return `Array(${v.length})${v.length && depth < 2 ? ` of ${shapeOf(v[0], depth + 1)}` : ""}`;
+  if (typeof v === "object") {
+    const keys = Object.keys(v as object);
+    if (depth >= 2) return `{${keys.slice(0, 8).join(", ")}${keys.length > 8 ? ", …" : ""}}`;
+    return `{ ${keys.slice(0, 12).map((k) => `${k}: ${shapeOf((v as Record<string, unknown>)[k], depth + 1)}`).join(", ")}${keys.length > 12 ? `, … ${keys.length - 12} more` : ""} }`;
+  }
+  return typeof v === "string" ? `string(${v.length})` : typeof v;
+}
+
+async function gzipSize(text: string): Promise<number> {
+  try {
+    const b = await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).blob();
+    return b.size;
+  } catch {
+    return NaN;
+  }
+}
+
+async function bake(name: string): Promise<ToolResult> {
+  if (!/^[\w-]+$/.test(name)) return { result: `Error: bad name "${name}" (letters, digits, - and _ only).`, changed: false };
+  try {
+    await runtime.readFile(`src/bake/${name}.ts`);
+  } catch {
+    return { result: `Error: src/bake/${name}.ts doesn't exist. Write it first (export default async function bake(ctx) { ... return data; }).`, changed: false };
+  }
+  let last = 0;
+  const out = await bakeInPreview(name, (p) => {
+    // keep the sandbox activity line informative during long bakes
+    if (p.fraction != null && Date.now() - last > 500) {
+      last = Date.now();
+      runtime.note(`baking ${name}: ${Math.round(p.fraction * 100)}%${p.note ? ` (${p.note})` : ""}`);
+    }
+  });
+  runtime.note(null);
+  const text = encodeBaked(out.result);
+  const logs = out.logs.length ? `\nLog (last ${Math.min(30, out.logs.length)} lines):\n${out.logs.slice(-30).join("\n")}` : "";
+  if (text.length > BAKE_FILE_MAX)
+    return { result: `Error: the result is ${fmtBytes(text.length)}, over the ${fmtBytes(BAKE_FILE_MAX)} limit for one file. Bake less (summaries, binned data, Float32Array instead of numbers) or split it. Shape: ${shapeOf(out.result)}${logs}`, changed: false };
+  const others = (await runtime.listFiles()).filter((f) => f.startsWith("public/data/") && f !== `public/data/${name}.json`);
+  let total = text.length;
+  for (const f of others) total += (await runtime.readFile(f)).length;
+  if (total > BAKE_TOTAL_MAX)
+    return { result: `Error: with this file the baked data would be ${fmtBytes(total)}, over the ${fmtBytes(BAKE_TOTAL_MAX)} limit. Shrink or remove some (public/data/).${logs}`, changed: false };
+  await runtime.writeFile(`public/data/${name}.json`, text);
+  const gz = await gzipSize(text);
+  return {
+    result:
+      `Baked public/data/${name}.json in ${(out.ms / 1000).toFixed(1)} s: ${fmtBytes(text.length)}` +
+      (Number.isFinite(gz) ? ` (${fmtBytes(gz)} gzipped)` : "") +
+      `; all baked data ${fmtBytes(total)}.\nShape: ${shapeOf(out.result)}\nLoad it in a panel with useBaked("${name}") from @figlets/lib1/dandi.${logs}`,
+    changed: true,
+  };
 }

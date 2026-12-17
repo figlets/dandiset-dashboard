@@ -63,11 +63,19 @@ export const previewFrameReady = () => !!frame?.src && !!frame.contentWindow;
 
 let seq = 0;
 const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+const progressHandlers = new Map<number, (p: ProbeProgress) => void>();
+
+export type ProbeProgress = { fraction?: number; note?: string; log?: string };
 
 window.addEventListener("message", (e) => {
-  const d = e.data as { __appBuilderProbe?: string; id?: number; ok?: boolean; result?: unknown; error?: string };
-  if (d?.__appBuilderProbe !== "res" || typeof d.id !== "number") return;
-  if (!frame || e.source !== frame.contentWindow) return;
+  const d = e.data as { __appBuilderProbe?: string; id?: number; ok?: boolean; result?: unknown; error?: string } & ProbeProgress;
+  if (!frame || e.source !== frame.contentWindow || typeof d?.id !== "number") return;
+  if (d.__appBuilderProbe === "progress") {
+    progressHandlers.get(d.id)?.(d);
+    return;
+  }
+  if (d.__appBuilderProbe !== "res") return;
+  progressHandlers.delete(d.id);
   const p = pending.get(d.id);
   if (!p) return;
   pending.delete(d.id);
@@ -77,7 +85,7 @@ window.addEventListener("message", (e) => {
 });
 
 /** Send one request to the probe in the preview and wait for its answer. */
-export function probe<T>(cmd: string, args: Record<string, unknown> = {}, timeoutMs = 15_000): Promise<T> {
+export function probe<T>(cmd: string, args: Record<string, unknown> = {}, timeoutMs = 15_000, onProgress?: (p: ProbeProgress) => void): Promise<T> {
   const win = frame?.contentWindow;
   if (!frame || !win || !frame.src) return Promise.reject(new Error("The preview isn't running yet."));
   let origin = "*";
@@ -88,8 +96,10 @@ export function probe<T>(cmd: string, args: Record<string, unknown> = {}, timeou
   }
   return new Promise<T>((resolve, reject) => {
     const id = ++seq;
+    if (onProgress) progressHandlers.set(id, onProgress);
     const timer = setTimeout(() => {
       pending.delete(id);
+      progressHandlers.delete(id);
       reject(
         new Error(
           "The preview didn't answer. It may still be loading or showing a build error; check get_dev_server_logs, " +
@@ -110,6 +120,43 @@ export const screenshotPreview = async (maxWidth = 1024): Promise<Screenshot> =>
     throw new Error("the preview has no visible area right now (it may still be loading); try again in a moment");
   return shot;
 };
+/** The preview's current URL (its iframe src), and a way to point it elsewhere and wait for the new page's probe. */
+export const previewFrameUrl = () => frame?.src ?? "";
+export async function navigatePreview(url: string, timeoutMs = 60_000): Promise<void> {
+  if (!frame) throw new Error("The preview isn't running yet.");
+  frame.src = url;
+  const end = Date.now() + timeoutMs;
+  await new Promise((r) => setTimeout(r, 300));
+  while (Date.now() < end) {
+    try {
+      const { url: now } = await probe<{ url: string }>("ping", {}, 1000);
+      if (now.split("#")[0] === url.split("#")[0]) return;
+    } catch {
+      /* still loading */
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error("The preview page didn't load in time.");
+}
+
+export type PerfReport = {
+  url: string;
+  origin: string;
+  timedOut: boolean;
+  settledAt: number;
+  nav: { domContentLoaded: number; load: number };
+  panels: { id: string; title: string; state: string; onScreen: boolean; start: number | null; ready: number | null }[];
+  resources: { url: string; host: string; type: string; start: number; ms: number; bytes: number }[];
+  net: { total: { requests: number; bytes: number }; byKind: Record<string, { requests: number; bytes: number }> } | null;
+  longTasks: { count: number; ms: number };
+  heapMB: number | null;
+};
+export const perfPreview = (timeoutMs = 60_000) => probe<PerfReport>("perf", { timeoutMs }, timeoutMs + 10_000);
+
+export type BakeOutput = { result: unknown; logs: string[]; ms: number };
+export const bakeInPreview = (name: string, onProgress?: (p: ProbeProgress) => void, timeoutMs = 15 * 60_000) =>
+  probe<BakeOutput>("bake", { name }, timeoutMs, onProgress);
+
 export const interactPreview = (args: InteractArgs) => probe<Snapshot>("interact", args as unknown as Record<string, unknown>, 20_000);
 
 // ---- text form for models ----

@@ -4,6 +4,7 @@
 import { WebContainer, type FileSystemTree, type WebContainerProcess } from "@webcontainer/api";
 import type { FileMap } from "./template";
 import { PREVIEW_PROBE_SCRIPT } from "./preview";
+import { depsCacheKey, loadDeps, saveDeps } from "./depscache";
 
 export type RuntimeStatus = "idle" | "booting" | "installing" | "starting" | "ready" | "error";
 
@@ -17,6 +18,7 @@ export interface RuntimeState {
   previewNonce: number; // bump to force the preview iframe to reload
   logs: string; // everything, for the Terminal tab
   activity: string | null; // the sandbox job running now (install, build, command…), if any
+  note: string | null; // other work in progress that isn't a sandbox job, e.g. "baking survey: 40%"
   waiting: number; // jobs queued behind it
 }
 
@@ -98,6 +100,7 @@ class Runtime {
     previewNonce: 0,
     logs: "",
     activity: null,
+    note: null,
     waiting: 0,
   };
 
@@ -243,10 +246,44 @@ class Runtime {
     if (gen !== this.gen) return;
     // One job, so the preview comes up before any commands queued meanwhile.
     await this.exclusive("npm install", async () => {
-      await this.install(gen);
+      if (!(await this.restoreDeps(gen))) await this.install(gen);
       if (gen !== this.gen) return;
       await this.startDevNow();
     });
+  }
+
+  /** Mount node_modules from the install cache if these dependencies were installed before. */
+  private async restoreDeps(gen: number): Promise<boolean> {
+    const wc = this.container;
+    try {
+      const pkg = await wc.fs.readFile("package.json", "utf-8");
+      const t0 = performance.now();
+      const snap = await loadDeps(await depsCacheKey(pkg));
+      if (!snap || gen !== this.gen) return false;
+      this.set({ status: "installing", message: "Restoring dependencies…" });
+      await wc.fs.mkdir("node_modules", { recursive: true });
+      await wc.mount(snap, { mountPoint: "node_modules" });
+      // Snapshots don't keep the executable bit of node_modules/.bin: let npm relink those (~0.3 s).
+      await wc.fs.rm("node_modules/.bin", { recursive: true, force: true });
+      const relink = await wc.spawn("npm", ["rebuild", "--ignore-scripts", "--no-audit", "--no-fund"]);
+      if ((await relink.exit) !== 0) throw new Error("npm rebuild failed");
+      this.installedDeps = depsKey(pkg);
+      this.log(`[dependencies restored from this browser's install cache in ${Math.round(performance.now() - t0)} ms]\n`);
+      return true;
+    } catch (e) {
+      this.log(`[install cache not used: ${(e as Error)?.message ?? e}]\n`);
+      await wc.fs.rm("node_modules", { recursive: true, force: true }).catch(() => {});
+      return false;
+    }
+  }
+
+  /** Remember this install for next time (in the background; a failure only costs the next open). */
+  private cacheDeps(pkg: string) {
+    const wc = this.container;
+    (async () => {
+      const snap = await wc.export("node_modules", { format: "binary" });
+      await saveDeps(await depsCacheKey(pkg), snap);
+    })().catch((e) => this.log(`[could not cache the install: ${(e as Error)?.message ?? e}]\n`));
   }
 
   private async install(gen: number) {
@@ -258,7 +295,9 @@ class Runtime {
     const code = await proc.exit;
     if (gen !== this.gen) return;
     if (code !== 0) throw new Error(`npm install failed (exit ${code})`);
-    this.installedDeps = depsKey(await wc.fs.readFile("package.json", "utf-8"));
+    const pkg = await wc.fs.readFile("package.json", "utf-8");
+    this.installedDeps = depsKey(pkg);
+    this.cacheDeps(pkg);
   }
 
   startDev() {
@@ -353,7 +392,9 @@ class Runtime {
     for (const p of await this.listFiles()) {
       if (BINARY_EXT.test(p) || p === "package-lock.json") continue;
       const content = await this.container.fs.readFile(p, "utf-8");
-      if (content.length < 1_000_000) files[p] = content;
+      // Baked data (public/data/*.json) may be larger than source files; it is part of the project.
+      const limit = p.startsWith("public/data/") ? 25_000_000 : 1_000_000;
+      if (content.length < limit) files[p] = content;
     }
     return files;
   }
@@ -402,6 +443,11 @@ class Runtime {
       this.reloadPreview();
     }
     return { exitCode, output };
+  }
+
+  /** Show (or clear) a short line about work in progress outside the sandbox's job queue. */
+  note(text: string | null) {
+    if (text !== this.state.note) this.set({ note: text });
   }
 
   reloadPreview() {

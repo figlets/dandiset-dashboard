@@ -194,6 +194,9 @@ const TOOL_LABELS: Record<string, string> = {
   zarr_info: "Read OME-Zarr image",
   nifti_header: "Read NIfTI header",
   dandi_read_text: "Read",
+  explore_dandiset: "Explored the dandiset",
+  bake_data: "Baked",
+  measure_performance: "Measured page speed",
 };
 
 /** A screenshot the agent took of the preview (added automatically after view_preview). */
@@ -228,6 +231,8 @@ function ToolRow({ call, result, live }: { call: ToolCall; result?: string; live
       args.path ??
       args.command ??
       args.glob ??
+      (call.function.name === "bake_data" ? `data/${args.name}.json` : undefined) ??
+      (call.function.name === "measure_performance" ? `${args.route ?? "#/"}${args.build ? " (build)" : ""}` : undefined) ??
       (["zarr_info", "nifti_header", "dandi_read_text"].includes(call.function.name) ? String(args.asset ?? "").split("/").pop() : undefined) ??
       (call.function.name === "nwb_tree" ? `${String(args.asset ?? "").slice(0, 8)}… ${args.root ?? ""}` : undefined) ??
       (call.function.name === "interact_preview" ? [args.action, args.ref ?? args.selector, args.text].filter(Boolean).join(" ") : "");
