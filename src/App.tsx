@@ -1,0 +1,416 @@
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { runOpenRouter, transcript, type ChatMessage } from "./lib/agent";
+import { helper, runClaude } from "./lib/helper";
+import { runtime } from "./lib/runtime";
+import { deleteProject, getProject, listProjects, loadSettings, saveProject, saveSettings, type Project, type ProjectSummary, type Settings } from "./lib/storage";
+import { dashboardFiles } from "./lib/template";
+import { initialPrompt, systemPrompt } from "./lib/prompt";
+import { fetchFigureSource, publishToFigpack, refreshFigure, type FigpackPublish } from "./lib/figpack";
+import { completeOAuthIfPresent, defaultModel, fetchModels, formatPrice, type ModelInfo } from "./lib/openrouter";
+import Sidebar from "./components/Sidebar";
+import Chat from "./components/Chat";
+import PreviewPanel from "./components/PreviewPanel";
+import SettingsModal, { type SettingsFocus } from "./components/SettingsModal";
+import NewDashboardModal from "./components/NewDashboardModal";
+
+/** Read the dandiset back out of a project's src/dashboard.config.ts (e.g. after importing from figpack). */
+function dandisetFromFiles(files: Record<string, string>): { dandisetId: string; version: string } {
+  const cfg = files["src/dashboard.config.ts"] ?? "";
+  return {
+    dandisetId: /dandisetId:\s*"(\d{6})"/.exec(cfg)?.[1] ?? "",
+    version: /version:\s*"([^"]+)"/.exec(cfg)?.[1] ?? "draft",
+  };
+}
+
+export default function App() {
+  const [settings, setSettingsState] = useState<Settings>(loadSettings);
+  const [models, setModels] = useState<ModelInfo[] | null>(null);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [project, setProject] = useState<Project | null>(null);
+  const [running, setRunning] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState<SettingsFocus>(false);
+  const [newOpen, setNewOpen] = useState(false);
+  const [publishStatus, setPublishStatus] = useState<string | null>(null);
+  const [publishError, setPublishError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const rt = useSyncExternalStore(runtime.subscribe, runtime.getState);
+  const link = useSyncExternalStore(helper.subscribe, helper.getState);
+
+  const projectRef = useRef<Project | null>(null);
+  projectRef.current = project;
+  const abortRef = useRef<AbortController | null>(null);
+  const runningRef = useRef(false);
+
+  const setSettings = useCallback((patch: Partial<Settings>) => {
+    setSettingsState((s) => {
+      const next = { ...s, ...patch };
+      saveSettings(next);
+      return next;
+    });
+  }, []);
+
+  const refreshList = useCallback(async () => setProjects(await listProjects()), []);
+
+  const openProject = useCallback(async (p: Project) => {
+    setProject(p);
+    projectRef.current = p;
+    return runtime.open(p.id, p.files);
+  }, []);
+
+  // ---- startup: OAuth callback, pairing link, model catalog, dashboards ----
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+
+    completeOAuthIfPresent()
+      .then((key) => {
+        if (key) {
+          setSettings({ apiKey: key, backend: "openrouter" });
+          setNotice("Connected to OpenRouter.");
+        }
+      })
+      .catch((e) => setNotice(String(e.message ?? e)));
+
+    // The helper prints a link with #pair=<code>: connect, switch to Claude Code, and drop the code from the URL.
+    const pair = /[#&]pair=([\w-]+)/.exec(location.hash)?.[1];
+    if (pair) {
+      history.replaceState(null, "", location.pathname + location.search);
+      setSettings({ backend: "claude-code" });
+      helper.connect(pair);
+    } else {
+      helper.resume();
+    }
+
+    fetchModels()
+      .then((list) => {
+        setModels(list);
+        setSettingsState((s) => {
+          if (s.model && list.some((m) => m.id === s.model)) return s;
+          const next = { ...s, model: defaultModel(list) };
+          saveSettings(next);
+          return next;
+        });
+      })
+      .catch((e) => setModelsError(String(e.message ?? e)));
+
+    (async () => {
+      const list = await listProjects();
+      setProjects(list);
+      if (list.length) {
+        const p = await getProject(list[0].id);
+        if (p) openProject(p);
+      } else {
+        setNewOpen(true);
+      }
+    })();
+  }, [openProject, setSettings]);
+
+  // ---- persistence ----
+  const persist = useCallback(
+    async (patch: Partial<Project>) => {
+      const cur = projectRef.current;
+      if (!cur) return;
+      const next = { ...cur, ...patch, updatedAt: Date.now() };
+      projectRef.current = next;
+      setProject(next);
+      await saveProject(next);
+      refreshList();
+    },
+    [refreshList],
+  );
+
+  const snapshotTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const scheduleSnapshot = useCallback(() => {
+    clearTimeout(snapshotTimer.current);
+    snapshotTimer.current = setTimeout(async () => {
+      try {
+        await persist({ files: await runtime.snapshot() });
+      } catch {
+        /* sandbox restarting */
+      }
+    }, 400);
+  }, [persist]);
+
+  // ---- AI backend ----
+  const modelInfo = models?.find((m) => m.id === settings.model) ?? null;
+  const claude = settings.backend === "claude-code";
+  const aiReady = claude ? link.status === "connected" && !!link.claudeVersion && !link.mismatch : !!settings.apiKey && !!settings.model;
+  const aiLabel = claude
+    ? `Claude Code · ${settings.claudeModel || "default model"}`
+    : modelInfo
+      ? `${modelInfo.name} · ${formatPrice(modelInfo.promptPrice)} / ${formatPrice(modelInfo.completionPrice)}`
+      : settings.model || "Choose a model";
+
+  const send = async (text: string, opts: { auto?: boolean } = {}) => {
+    const cur = projectRef.current;
+    if (!cur || runningRef.current) return;
+    if (!aiReady) {
+      setSettingsOpen("ai");
+      return;
+    }
+    const userMsg: ChatMessage = { role: "user", content: text, ...(opts.auto ? { _meta: { auto: true as const } } : {}) };
+    const history: ChatMessage[] = [...cur.messages, userMsg];
+    runningRef.current = true;
+    setRunning(true);
+    await persist({ messages: history, pendingDesign: undefined });
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const common = {
+      system: systemPrompt({ dandisetId: cur.dandisetId, version: cur.dandisetVersion, dandisetName: cur.dandisetName }),
+      tools: { dandisetId: cur.dandisetId, version: cur.dandisetVersion, vision: claude ? true : modelInfo?.vision },
+      signal: controller.signal,
+      onUpdate: (messages: ChatMessage[]) => {
+        if (projectRef.current?.id === cur.id) {
+          projectRef.current = { ...projectRef.current, messages };
+          setProject(projectRef.current);
+        }
+      },
+      onFilesChanged: scheduleSnapshot,
+    };
+    try {
+      if (claude) {
+        // A Claude Code session remembers its own turns. Turns it hasn't seen (another backend's, or all of
+        // them for a new session) go along as context.
+        const runOnce = async (sessionId: string | undefined) => {
+          const unseen = sessionId ? cur.messages.slice(cur.claudeSeen ?? cur.messages.length) : cur.messages;
+          const context = transcript(unseen);
+          const prompt = context ? `[Earlier in this conversation, for context:]\n${context}\n\n[The new request:]\n${text}` : text;
+          return runClaude({ ...common, history, prompt, model: settings.claudeModel, sessionId });
+        };
+        let res = await runOnce(cur.claudeSessionId);
+        const last = res.history[res.history.length - 1];
+        if (cur.claudeSessionId && last?.role === "assistant" && /No conversation found/i.test(last._meta?.error ?? "")) {
+          res = await runOnce(undefined); // the session lives on another computer or was deleted: start a new one
+        }
+        await persist({ messages: res.history, claudeSessionId: res.sessionId, claudeSeen: res.history.length });
+      } else {
+        const final = await runOpenRouter({ ...common, history, apiKey: settings.apiKey, model: settings.model });
+        await persist({ messages: final });
+      }
+      // Reinstalls and restarts the dev server only if package.json's dependencies changed.
+      await runtime.syncDependencies().catch(() => {});
+      scheduleSnapshot();
+    } finally {
+      runningRef.current = false;
+      setRunning(false);
+      abortRef.current = null;
+    }
+  };
+  const sendRef = useRef(send);
+  sendRef.current = send;
+
+  // The first design request starts as soon as the sandbox is up (its first steps only read DANDI).
+  useEffect(() => {
+    const p = project;
+    if (!p?.pendingDesign || running || !aiReady) return;
+    if (rt.projectId !== p.id || rt.status === "idle" || rt.status === "booting" || rt.status === "error") return;
+    sendRef.current(p.pendingDesign, { auto: true });
+  }, [project, running, aiReady, rt.projectId, rt.status]);
+
+  const stop = () => abortRef.current?.abort();
+
+  // ---- dashboards ----
+  const createDashboard = async (d: { dandisetId: string; version: string; name: string; instructions: string }) => {
+    const now = Date.now();
+    const p: Project = {
+      id: crypto.randomUUID(),
+      name: d.name || `DANDI:${d.dandisetId}`,
+      createdAt: now,
+      updatedAt: now,
+      files: await dashboardFiles({ dandisetId: d.dandisetId, version: d.version }),
+      messages: [],
+      dandisetId: d.dandisetId,
+      dandisetVersion: d.version,
+      dandisetName: d.name,
+      pendingDesign: aiReady
+        ? initialPrompt({ dandisetId: d.dandisetId, version: d.version, dandisetName: d.name, instructions: d.instructions })
+        : undefined,
+    };
+    await saveProject(p);
+    await refreshList();
+    setNewOpen(false);
+    openProject(p);
+  };
+
+  const designNow = () => {
+    const cur = projectRef.current;
+    if (!cur) return;
+    send(initialPrompt({ dandisetId: cur.dandisetId, version: cur.dandisetVersion, dandisetName: cur.dandisetName }), { auto: true });
+  };
+
+  const handleImport = async (url: string) => {
+    const { source, figureUrl } = await fetchFigureSource(url);
+    const { dandisetId, version } = dandisetFromFiles(source.files);
+    if (!dandisetId) throw new Error("This figure's source isn't a dandiset dashboard (no src/dashboard.config.ts).");
+    const now = Date.now();
+    const p: Project = {
+      id: crypto.randomUUID(),
+      name: source.name || `DANDI:${dandisetId}`,
+      createdAt: now,
+      updatedAt: now,
+      files: source.files,
+      messages: [
+        {
+          role: "assistant",
+          content: `Imported this dashboard from the figpack figure ${figureUrl} (published ${new Date(source.createdAt).toLocaleString()}). Tell me what you'd like to change.`,
+        },
+      ],
+      dandisetId,
+      dandisetVersion: version,
+    };
+    await saveProject(p);
+    await refreshList();
+    openProject(p);
+  };
+
+  const handleSelect = async (id: string) => {
+    if (running || publishStatus || id === project?.id) return;
+    const p = await getProject(id);
+    if (p) openProject(p);
+  };
+
+  const handleRename = async (id: string, name: string) => {
+    const p = id === project?.id ? project : await getProject(id);
+    if (!p) return;
+    const next = { ...p, name: name.trim() || p.name };
+    if (id === project?.id) {
+      setProject(next);
+      projectRef.current = next;
+    }
+    await saveProject(next);
+    refreshList();
+  };
+
+  const handleDelete = async (id: string) => {
+    await deleteProject(id);
+    const list = await listProjects();
+    setProjects(list);
+    if (id === project?.id) {
+      if (list.length) {
+        const p = await getProject(list[0].id);
+        if (p) openProject(p);
+      } else {
+        setProject(null);
+        projectRef.current = null;
+      }
+    }
+  };
+
+  /** Start a fresh conversation; the dashboard's files, preview and publishes stay as they are. */
+  const clearChat = async () => {
+    const cur = projectRef.current;
+    if (!cur || running || !cur.messages.length) return;
+    if (!confirm("Clear this chat? The dashboard and its files stay as they are; only the conversation is removed.")) return;
+    await persist({ messages: [], claudeSessionId: undefined, claudeSeen: undefined });
+  };
+
+  // ---- publish ----
+  const publish = async (): Promise<FigpackPublish | string> => {
+    const cur = projectRef.current;
+    if (!cur) return "No dashboard is open.";
+    if (publishStatus) return "A publish is already in progress.";
+    if (!settings.figpackApiKey) {
+      setSettingsOpen("figpack");
+      return "No figpack API key is set.";
+    }
+    setPublishError(null);
+    setPublishStatus(runtime.getState().activity ? "Waiting for the sandbox…" : "Building…");
+    try {
+      const { files, source } = await runtime.buildForPublish("./", () => setPublishStatus("Building…"));
+      const pub = await publishToFigpack({ apiKey: settings.figpackApiKey, files, title: cur.name, source, onStatus: setPublishStatus });
+      await persist({ files: source, publishes: [...(projectRef.current?.publishes ?? []), pub] });
+      setNotice(pub.sourceError ? `Published, but the source wasn't included, so this figure can't be imported. ${pub.sourceError}` : "Published to figpack.");
+      return pub;
+    } catch (err) {
+      const msg = (err as Error)?.message ?? String(err);
+      setPublishError(msg);
+      return msg;
+    } finally {
+      setPublishStatus(null);
+    }
+  };
+
+  // Pick up pins/renewals made in figpack-manage for the open dashboard's figures.
+  const refreshedFor = useRef<string | null>(null);
+  useEffect(() => {
+    const cur = project;
+    if (!cur || refreshedFor.current === cur.id) return;
+    refreshedFor.current = cur.id;
+    if (!cur.publishes?.length || !settings.figpackApiKey) return;
+    Promise.all(cur.publishes.slice(-10).map((p) => refreshFigure(settings.figpackApiKey, p).catch(() => p))).then((updated) => {
+      if (projectRef.current?.id !== cur.id) return;
+      const before = projectRef.current.publishes ?? [];
+      const all = before.map((p) => updated.find((u) => u.figureUrl === p.figureUrl) ?? p);
+      if (JSON.stringify(all) !== JSON.stringify(before)) persist({ publishes: all });
+    });
+  }, [project, settings.figpackApiKey, persist]);
+
+  const sandboxUp = !!project && rt.projectId === project.id && rt.status !== "idle" && rt.status !== "booting";
+
+  return (
+    <div className="app">
+      <Sidebar
+        projects={projects}
+        currentId={project?.id ?? null}
+        disabled={running || !!publishStatus}
+        settings={settings}
+        onNew={() => setNewOpen(true)}
+        onImport={handleImport}
+        onSelect={handleSelect}
+        onRename={handleRename}
+        onDelete={handleDelete}
+        onSettings={() => setSettingsOpen("ai")}
+      />
+      <Chat
+        project={project}
+        onClear={clearChat}
+        running={running}
+        canSend={sandboxUp}
+        aiReady={aiReady}
+        aiLabel={aiLabel}
+        onSend={(t) => send(t)}
+        onStop={stop}
+        onOpenSettings={() => setSettingsOpen("ai")}
+        onNew={() => setNewOpen(true)}
+        onDesign={designNow}
+      />
+      <PreviewPanel
+        runtime={rt}
+        files={project?.files ?? {}}
+        projectName={project?.name ?? "dashboard"}
+        publishes={project?.publishes ?? []}
+        publishStatus={publishStatus}
+        publishError={publishError}
+        onPublish={publish}
+        onDismissPublishError={() => setPublishError(null)}
+      />
+      {newOpen && (
+        <NewDashboardModal
+          aiReady={aiReady}
+          aiLabel={aiLabel}
+          onCreate={createDashboard}
+          onOpenSettings={() => setSettingsOpen("ai")}
+          onClose={() => setNewOpen(false)}
+        />
+      )}
+      {settingsOpen && (
+        <SettingsModal
+          settings={settings}
+          focus={settingsOpen}
+          models={models}
+          modelsError={modelsError}
+          onChange={setSettings}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+      {notice && (
+        <div className="toast" role="status" onClick={() => setNotice(null)}>
+          {notice}
+        </div>
+      )}
+    </div>
+  );
+}

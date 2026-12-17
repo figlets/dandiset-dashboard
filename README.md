@@ -1,0 +1,126 @@
+# Dandiset Dashboard
+
+Interactive dashboards for [DANDI](https://dandiarchive.org) datasets, designed by an AI agent and refined
+by chatting with it. Everything runs in the browser.
+
+1. **Pick a dandiset**: search the archive, or paste an id or URL. Optionally say what to focus on.
+2. **The agent designs a starting dashboard.** It reads the dandiset's metadata, lists its files and reads
+   the structure of a few NWB files (remotely, without downloading them), then writes a React app from
+   [figlets](https://github.com/figlets/lib1) components. The app has an overview page for the whole
+   dandiset and a page per file (session). It is built and shown live in an in-browser sandbox
+   ([WebContainers](https://webcontainers.io)).
+3. **Chat to change it**: add panels, change layouts, add views of the data.
+4. **Publish to figpack**: one click builds it and uploads it as a figure on figures.figpack.org (needs a
+   figpack API key). The source is embedded too, so "Import from figpack" can open it again later.
+
+Dashboards (files and chat) are saved in this browser's IndexedDB.
+
+## AI: two ways
+
+**OpenRouter API key.** Paste a key or use "Connect with OpenRouter". Any tool-capable model; the agent
+loop runs in the page and usage is billed to your OpenRouter account.
+
+**Claude Code on your computer (your Claude subscription).** Run the helper in a terminal:
+
+```bash
+npx -y https://figlets.github.io/dandiset-dashboard/helper/dandiset-dashboard-helper.tgz
+```
+
+It prints a pairing code and a link. Open the link (or paste the code in Settings → AI). From then on the
+page starts each agent turn on your own `claude` CLI, logged in with your own account. Needs Node 18+ and
+Claude Code installed and logged in.
+
+How it works: the page sends the helper the prompt, the system prompt and its list of tools. The helper
+runs the unmodified `claude` CLI headless (`claude -p --output-format stream-json`) with **every built-in
+tool switched off** (`--tools ""`), no user settings, hooks or other MCP servers (`--setting-sources ""`,
+`--strict-mcp-config`), and one MCP server: the helper itself, at a random local path. That server lists
+the page's tools; each call is relayed over the WebSocket to the page, which runs it in its sandbox or
+against the DANDI API and sends the result back. Claude streams its reply to the page as it works. Each
+dashboard keeps its own Claude session (`--resume`), so later chat turns continue the same conversation.
+
+```
+browser tab ──ws://127.0.0.1:<port>──▶ helper ──spawns──▶ claude -p (your login)
+     ▲                                   │ ▲
+     └──── tool calls run in the tab ◀───┘ └── MCP: http://127.0.0.1:<port>/mcp/<secret>
+```
+
+Security: the helper listens on 127.0.0.1 only. WebSocket connections must come from an allowed origin
+(`https://figlets.github.io`, `http://localhost:5327`/`5328`) and present the pairing code. The MCP
+endpoint is at a random per-process path and refuses browser requests. The helper never reads or forwards
+your Claude credentials: the CLI uses its own stored login. `ANTHROPIC_API_KEY` is removed from the CLI's
+environment so your subscription is used (pass `--use-api-key` to keep it).
+
+Terms: this path is meant for **personal use**: you, running your own Claude Code with your own login.
+Anthropic's terms don't allow apps that route other people's Claude subscription usage on their behalf;
+see [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance.md). Don't run the
+helper so that other people can use your subscription through it.
+
+Helper options (flags or environment variables):
+
+| Flag | Env var | Default |
+| --- | --- | --- |
+| `--port N` | `DANDISET_DASHBOARD_HELPER_PORT` | 51745; if taken, the next free port up to 51754, then any free port |
+| `--token SECRET` | `DANDISET_DASHBOARD_HELPER_TOKEN` | random per run (fix it to keep one pairing code) |
+| `--allow-origin URL` | `DANDISET_DASHBOARD_ORIGINS` (comma-separated) | extra page origins, e.g. a self-hosted copy |
+| `--claude PATH` | `DANDISET_DASHBOARD_CLAUDE` | `claude` on your PATH |
+| `--use-api-key` | | removes `ANTHROPIC_API_KEY` from the CLI's environment unless set |
+
+Browsers: Chrome and Firefox allow `https://figlets.github.io` to open `ws://127.0.0.1` after a one-time
+local-network permission prompt. Safari blocks it from https pages: run the builder locally instead.
+
+## The dashboards
+
+Each dashboard is a Vite + React + TypeScript app made from [`template/`](template/), a working app on its
+own (`cd template && npm install && npm run dev` shows the starter dashboard for the dandiset in
+`src/dashboard.config.ts`). See [`template/DASHBOARD.md`](template/DASHBOARD.md), which the agent reads too.
+
+- `src/layout.tsx`: which panels appear on the overview and on a file's page (12-column grid).
+- `src/panels/`, `src/session/`: one component per panel.
+- `src/dandi/`: reusable building blocks: DANDI API client and hooks (`useDandiset`, `useAssets`,
+  `useNwb`…), the panel grid, stat tiles, bar lists, an asset table, NWB tree and session info. **These are
+  candidates for a `dandi` module in @figlets/lib1**; the agent adds new reusable pieces here.
+
+## The agent's tools
+
+Shared by both backends ([`src/lib/tools.ts`](src/lib/tools.ts)):
+
+- Sandbox: `list_files`, `read_file`, `write_file`, `edit_file`, `delete_file`, `run_command`,
+  `get_dev_server_logs`, `view_preview` (text outline + screenshot), `interact_preview`.
+- Data (run in the page): `dandi_dandiset_info`, `dandi_list_assets`, `dandi_asset_info`, `nwb_tree`
+  (an NWB file's structure via figlets' `RemoteH5`), `nwb_read` (a few values of a dataset).
+
+## Run
+
+```bash
+npm install
+npm run dev        # http://localhost:5327
+```
+
+For the helper from a clone: `cd helper && npm install && node dandiset-dashboard-helper.mjs`.
+`node helper/test-client.mjs` starts the helper and runs one toy turn on Claude Code, without the page.
+
+## How it works
+
+| Piece | File |
+| --- | --- |
+| App shell: dashboards, chat, publish | `src/App.tsx` |
+| Dandiset picker | `src/components/NewDashboardModal.tsx` |
+| System prompt and the first "design a dashboard" request | `src/lib/prompt.ts` |
+| Tools (both backends) | `src/lib/tools.ts` |
+| DANDI search and the data tools (metadata, files, NWB structure) | `src/lib/dandi.ts` |
+| OpenRouter agent loop | `src/lib/agent.ts` |
+| Claude Code: helper connection, stream-json → chat | `src/lib/helper.ts` |
+| Claude Code helper (local) | `helper/dandiset-dashboard-helper.mjs` |
+| WebContainer: boot, install, dev server, files, shell | `src/lib/runtime.ts` (from App Builder) |
+| Preview probe: outline, screenshot, interactions | `src/lib/preview.ts`, `src/lib/preview-probe.js` (from App Builder) |
+| figpack publish and import | `src/lib/figpack.ts` (from App Builder) |
+| Starting project of each dashboard | `template/`, embedded by `src/lib/template.ts` |
+
+## Deploying
+
+Pushing to `main` deploys to GitHub Pages (`.github/workflows/deploy-pages.yml`): it checks that the
+template builds, bundles and packs the helper into `public/helper/` (served for `npx`), and builds the site.
+`public/coi-sw.js` adds the COOP/COEP headers WebContainers need, since GitHub Pages can't send headers.
+
+WebContainers is free for personal, open-source and prototype use; commercial production use requires a
+license from StackBlitz.

@@ -1,0 +1,26 @@
+{
+  "name": "dandiset-dashboard-helper",
+  "version": "0.1.0",
+  "description": "Lets the Dandiset Dashboard web page run its agent on your local Claude Code login",
+  "type": "module",
+  "bin": {
+    "dandiset-dashboard-helper": "dist/dandiset-dashboard-helper.mjs"
+  },
+  "files": [
+    "dist/dandiset-dashboard-helper.mjs"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node dandiset-dashboard-helper.mjs",
+    "build": "node build.mjs",
+    "test": "node test-client.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.12"
+  }
+}

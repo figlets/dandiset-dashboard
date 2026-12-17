@@ -1,0 +1,406 @@
+#!/usr/bin/env node
+// Dandiset Dashboard helper: lets the Dandiset Dashboard web page run its agent on your own,
+// locally installed Claude Code (your Claude subscription), instead of an OpenRouter key.
+//
+//   browser tab ──ws://127.0.0.1:<port>──▶ this process ──spawns──▶ claude -p (your login)
+//        ▲                                     │ ▲
+//        └──── tool calls (files, preview, ◀───┘ └── MCP over http://127.0.0.1:<port>/mcp/<secret>
+//              DANDI) run in the tab
+//
+// The page starts each agent turn: it sends the prompt, the system prompt and the list of tools.
+// We run the unmodified `claude` CLI headless with every built-in tool switched off (--tools ""),
+// so Claude cannot read or change anything on this computer. Its only tools are the page's, served
+// here over MCP; each call is relayed to the tab, which runs it in its in-browser sandbox.
+//
+// Security: we listen on 127.0.0.1 only; WebSocket connections must come from an allowed page
+// origin and present the pairing code; the MCP endpoint is at a random per-process path and refuses
+// browser requests (any Origin header). Your Claude credentials are never read or forwarded: the
+// claude CLI uses its own stored login.
+//
+// Options (flags or environment variables):
+//   --port <n>            DANDISET_DASHBOARD_HELPER_PORT    first port to try (default 51745; tries the next 9 too)
+//   --allow-origin <url>  DANDISET_DASHBOARD_ORIGINS        extra allowed page origins (comma-separated in the env var)
+//   --token <secret>      DANDISET_DASHBOARD_HELPER_TOKEN   fixed pairing secret, so the code survives restarts
+//   --claude <path>       DANDISET_DASHBOARD_CLAUDE         the claude executable (default: "claude" on PATH)
+//   --use-api-key                                           keep ANTHROPIC_API_KEY if set (default: removed, so
+//                                                           your subscription login is used)
+import { spawn, execFile } from "node:child_process";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { mkdirSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { WebSocketServer } from "ws";
+
+const VERSION =
+  typeof __HELPER_VERSION__ === "string"
+    ? __HELPER_VERSION__
+    : JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")).version;
+// Bump when the messages between the helper and the page change incompatibly (src/lib/helper.ts checks it).
+const PROTOCOL = 1;
+const DEFAULT_ORIGINS = [
+  "https://figlets.github.io",
+  "http://localhost:5327",
+  "http://127.0.0.1:5327",
+  "http://localhost:5328",
+  "http://127.0.0.1:5328",
+];
+const APP_URL = "https://figlets.github.io/dandiset-dashboard/";
+
+// ---- options ----
+
+function fail(msg) {
+  process.stderr.write(`dandiset-dashboard-helper: ${msg}\n`);
+  process.exit(1);
+}
+
+function parseArgs(argv) {
+  const o = { port: undefined, origins: [], token: undefined, claude: undefined, useApiKey: false };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const next = () => (i + 1 < argv.length ? argv[++i] : fail(`${a} needs a value`));
+    if (a === "--port") o.port = Number(next());
+    else if (a === "--allow-origin") o.origins.push(next());
+    else if (a === "--token") o.token = next();
+    else if (a === "--claude") o.claude = next();
+    else if (a === "--use-api-key") o.useApiKey = true;
+    else if (a === "--help" || a === "-h") {
+      process.stdout.write(
+        "Usage: dandiset-dashboard-helper [--port N] [--allow-origin URL]... [--token SECRET] [--claude PATH] [--use-api-key]\n" +
+          "Lets the Dandiset Dashboard web page run its agent on your local Claude Code login.\n",
+      );
+      process.exit(0);
+    } else if (a === "--version") {
+      process.stdout.write(VERSION + "\n");
+      process.exit(0);
+    } else fail(`Unknown option: ${a}`);
+  }
+  return o;
+}
+
+const args = parseArgs(process.argv.slice(2));
+const firstPort = args.port ?? Number(process.env.DANDISET_DASHBOARD_HELPER_PORT || 51745);
+if (!Number.isInteger(firstPort) || firstPort < 1024 || firstPort > 65525) fail(`Invalid port: ${firstPort}`);
+const CLAUDE = args.claude ?? process.env.DANDISET_DASHBOARD_CLAUDE ?? "claude";
+const allowedOrigins = new Set(
+  [...DEFAULT_ORIGINS, ...args.origins, ...(process.env.DANDISET_DASHBOARD_ORIGINS ?? "").split(",")]
+    .map((o) => o.trim().replace(/\/+$/, ""))
+    .filter(Boolean),
+);
+
+const alphabet = "abcdefghjkmnpqrstuvwxyz23456789"; // no look-alikes
+const randomSecret = (n) => Array.from(randomBytes(n), (b) => alphabet[b % alphabet.length]).join("");
+const secret = (args.token ?? process.env.DANDISET_DASHBOARD_HELPER_TOKEN ?? "").trim() || randomSecret(10);
+if (!/^[a-z0-9]{6,64}$/i.test(secret)) fail("The token must be 6-64 letters or digits");
+const mcpSecret = randomSecret(24); // path of the MCP endpoint; only the claude processes we start know it
+
+// Claude runs in an empty working directory of its own (its sessions are stored under it, so --resume works).
+const WORKDIR = join(homedir(), ".dandiset-dashboard-helper", "work");
+mkdirSync(WORKDIR, { recursive: true });
+
+const log = (msg) => process.stderr.write(`[helper] ${msg}\n`);
+
+function sameSecret(given) {
+  const a = Buffer.from(String(given ?? ""));
+  const b = Buffer.from(secret);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+// ---- claude CLI ----
+
+let claudeVersion = null;
+function checkClaude() {
+  return new Promise((resolve) => {
+    execFile(CLAUDE, ["--version"], { timeout: 20_000 }, (err, stdout) => {
+      claudeVersion = err ? null : String(stdout).trim();
+      resolve(claudeVersion);
+    });
+  });
+}
+
+// ---- state: one paired tab, at most one agent run at a time ----
+
+let page = null; // the paired WebSocket
+let run = null; // { id, proc, tools, pending: Map<callId, resolve> }
+let nextCallId = 1;
+
+function send(ws, msg) {
+  if (ws && ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
+}
+
+function startRun(ws, msg) {
+  if (run) return send(ws, { type: "run_error", runId: msg.runId, error: "An agent turn is already running." });
+  if (!claudeVersion)
+    return send(ws, {
+      type: "run_error",
+      runId: msg.runId,
+      error: `Could not run "${CLAUDE}". Install Claude Code and log in (run \`claude\` once), then restart the helper.`,
+    });
+  const tools = Array.isArray(msg.tools) ? msg.tools : [];
+  const mcpConfig = {
+    mcpServers: {
+      dashboard: { type: "http", url: `http://127.0.0.1:${port}/mcp/${mcpSecret}` },
+    },
+  };
+  const argv = [
+    "-p",
+    "--output-format", "stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    "--tools", "", // no built-in tools: nothing on this computer is reachable
+    "--strict-mcp-config", // ignore the user's own MCP servers
+    "--mcp-config", JSON.stringify(mcpConfig),
+    "--allowedTools", "mcp__dashboard",
+    "--setting-sources", "", // no user/project settings, hooks or plugins
+    "--system-prompt", String(msg.systemPrompt ?? ""),
+  ];
+  if (typeof msg.model === "string" && /^[\w.:\-\[\]]{1,80}$/.test(msg.model)) argv.push("--model", msg.model);
+  if (typeof msg.sessionId === "string" && /^[0-9a-f-]{36}$/i.test(msg.sessionId)) argv.push("--resume", msg.sessionId);
+
+  const env = { ...process.env, MCP_TOOL_TIMEOUT: "900000", MCP_TIMEOUT: "30000" };
+  if (!args.useApiKey) {
+    // In -p mode an API key in the environment takes precedence over the subscription login.
+    delete env.ANTHROPIC_API_KEY;
+    delete env.ANTHROPIC_AUTH_TOKEN;
+  }
+  let proc;
+  try {
+    proc = spawn(CLAUDE, argv, { cwd: WORKDIR, env, stdio: ["pipe", "pipe", "pipe"] });
+  } catch (err) {
+    return send(ws, { type: "run_error", runId: msg.runId, error: String(err?.message ?? err) });
+  }
+  run = { id: msg.runId, proc, tools, pending: new Map(), ws };
+  log(`turn ${msg.runId} started${msg.sessionId ? ` (resuming ${msg.sessionId.slice(0, 8)})` : ""}`);
+  proc.stdin.end(String(msg.prompt ?? ""));
+
+  let buf = "";
+  proc.stdout.on("data", (chunk) => {
+    buf += chunk;
+    let nl;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      try {
+        send(ws, { type: "event", runId: msg.runId, event: JSON.parse(line) });
+      } catch {
+        send(ws, { type: "stderr", runId: msg.runId, text: line });
+      }
+    }
+  });
+  let stderr = "";
+  proc.stderr.on("data", (d) => {
+    stderr = (stderr + d).slice(-8000);
+  });
+  proc.on("error", (err) => {
+    stderr += `\n${err.message}`;
+  });
+  proc.on("close", (code, signal) => {
+    if (run?.proc === proc) {
+      for (const resolve of run.pending.values()) resolve({ content: [{ type: "text", text: "Cancelled." }], isError: true });
+      run = null;
+    }
+    log(`turn ${msg.runId} ended (${signal ?? `exit ${code}`})`);
+    send(ws, { type: "exit", runId: msg.runId, code, signal, stderr: stderr.trim().slice(-4000) });
+  });
+}
+
+function cancelRun(reason) {
+  if (!run) return;
+  log(`cancelling turn ${run.id}: ${reason}`);
+  run.proc.kill("SIGINT");
+  const proc = run.proc;
+  setTimeout(() => proc.exitCode === null && proc.kill("SIGKILL"), 4000);
+}
+
+// ---- MCP endpoint (Streamable HTTP, JSON responses), used only by the claude processes we start ----
+
+async function handleRpc(req) {
+  const { id, method, params } = req;
+  const reply = (result) => ({ jsonrpc: "2.0", id, result });
+  const error = (code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
+  switch (method) {
+    case "initialize":
+      return reply({
+        protocolVersion: params?.protocolVersion ?? "2025-06-18",
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: "dandiset-dashboard", version: VERSION },
+      });
+    case "ping":
+      return reply({});
+    case "tools/list":
+      return reply({
+        tools: (run?.tools ?? []).map((t) => ({
+          name: t.name,
+          description: t.description,
+          inputSchema: t.inputSchema ?? { type: "object", properties: {} },
+        })),
+      });
+    case "tools/call": {
+      if (!run || !page) return reply({ content: [{ type: "text", text: "The Dandiset Dashboard page is not connected." }], isError: true });
+      const callId = nextCallId++;
+      const current = run;
+      const result = await new Promise((resolve) => {
+        current.pending.set(callId, resolve);
+        send(current.ws, { type: "tool_call", runId: current.id, callId, name: params?.name, args: params?.arguments ?? {} });
+      });
+      return reply(result);
+    }
+    default:
+      if (id === undefined || id === null) return null; // a notification
+      return error(-32601, `Method not found: ${method}`);
+  }
+}
+
+async function onHttp(req, res) {
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  if (url.pathname === "/") {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    return res.end(`dandiset-dashboard-helper ${VERSION}\n`);
+  }
+  // Only the claude CLI talks to the MCP endpoint; a browser (any page) always sends Origin.
+  if (url.pathname !== `/mcp/${mcpSecret}` || req.headers.origin) {
+    res.writeHead(404);
+    return res.end();
+  }
+  if (req.method === "GET") {
+    res.writeHead(405, { Allow: "POST" }); // no server-initiated stream
+    return res.end();
+  }
+  if (req.method === "DELETE") {
+    res.writeHead(200);
+    return res.end();
+  }
+  if (req.method !== "POST") {
+    res.writeHead(405);
+    return res.end();
+  }
+  let body = "";
+  for await (const chunk of req) body += chunk;
+  let msg;
+  try {
+    msg = JSON.parse(body);
+  } catch {
+    res.writeHead(400, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }));
+  }
+  const batch = Array.isArray(msg);
+  const replies = (await Promise.all((batch ? msg : [msg]).map(handleRpc))).filter(Boolean);
+  if (!replies.length) {
+    res.writeHead(202);
+    return res.end();
+  }
+  res.writeHead(200, { "Content-Type": "application/json" });
+  res.end(JSON.stringify(batch ? replies : replies[0]));
+}
+
+// ---- WebSocket side (the page) ----
+
+function onConnection(ws, req) {
+  let paired = false;
+  const timer = setTimeout(() => !paired && ws.close(4001, "No pairing code"), 10_000);
+  ws.on("message", (data) => {
+    let msg;
+    try {
+      msg = JSON.parse(String(data));
+    } catch {
+      return;
+    }
+    if (!paired) {
+      if (msg.type !== "hello" || !sameSecret(msg.secret)) {
+        send(ws, { type: "rejected", reason: "Wrong pairing code. Check the code the helper printed." });
+        return ws.close(4001, "Wrong pairing code");
+      }
+      paired = true;
+      clearTimeout(timer);
+      if (page && page !== ws) {
+        cancelRun("another tab connected");
+        page.close(4002, "Another tab connected");
+      }
+      page = ws;
+      log(`tab connected (${req.headers.origin})`);
+      checkClaude().then((v) =>
+        send(ws, { type: "welcome", protocol: PROTOCOL, version: VERSION, claudeVersion: v, claude: CLAUDE, useApiKey: args.useApiKey }),
+      );
+      return;
+    }
+    if (ws !== page) return;
+    if (msg.type === "run") startRun(ws, msg);
+    else if (msg.type === "cancel") {
+      if (run && run.id === msg.runId) cancelRun("stopped from the page");
+    } else if (msg.type === "tool_result") {
+      const resolve = run?.pending.get(msg.callId);
+      if (resolve) {
+        run.pending.delete(msg.callId);
+        resolve({ content: Array.isArray(msg.content) ? msg.content : [{ type: "text", text: String(msg.content ?? "") }], isError: !!msg.isError });
+      }
+    }
+  });
+  ws.on("close", () => {
+    clearTimeout(timer);
+    if (page === ws) {
+      page = null;
+      log("tab disconnected");
+      cancelRun("tab disconnected");
+    }
+  });
+}
+
+// ---- start ----
+
+let port = 0;
+
+function listen(p) {
+  return new Promise((resolve, reject) => {
+    const server = createServer((req, res) =>
+      onHttp(req, res).catch((err) => {
+        log(`http error: ${err?.message ?? err}`);
+        if (!res.headersSent) res.writeHead(500);
+        res.end();
+      }),
+    );
+    server.once("error", reject);
+    server.listen(p, "127.0.0.1", () => resolve(server));
+  });
+}
+
+let server;
+for (let p = firstPort; p <= firstPort + 10 && !server; p++) {
+  try {
+    server = await listen(p < firstPort + 10 ? p : 0);
+  } catch (err) {
+    if (err?.code !== "EADDRINUSE") throw err;
+  }
+}
+if (!server) fail("Couldn't find a free port");
+port = server.address().port;
+server.requestTimeout = 0; // tool calls (npm install, builds) can take minutes
+
+const wss = new WebSocketServer({
+  server,
+  maxPayload: 64 * 1024 * 1024,
+  verifyClient: ({ origin }, cb) => {
+    const ok = allowedOrigins.has(String(origin ?? "").replace(/\/+$/, ""));
+    if (!ok) log(`refused a connection from origin ${origin ?? "(none)"}`);
+    cb(ok, 403, "Origin not allowed");
+  },
+});
+wss.on("connection", onConnection);
+
+const code = `${port}-${secret}`;
+const v = await checkClaude();
+process.stdout.write(
+  `\nDandiset Dashboard helper ${VERSION}\n` +
+    (v
+      ? `Claude Code: ${v}${args.useApiKey ? "" : " (using your Claude login; ANTHROPIC_API_KEY is ignored)"}\n`
+      : `Warning: could not run "${CLAUDE}". Install Claude Code and log in first.\n`) +
+    `\nPairing code: ${code}\n\nOpen ${APP_URL}#pair=${code}\n` +
+    `(or paste the code in Settings → AI). Keep this running while you use the dashboard builder. Ctrl+C to stop.\n\n`,
+);
+
+const shutdown = () => {
+  cancelRun("helper stopping");
+  setTimeout(() => process.exit(0), 300);
+};
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

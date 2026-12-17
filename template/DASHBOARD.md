@@ -1,0 +1,79 @@
+# How this dashboard is organised
+
+A React + Vite + TypeScript app that shows one dandiset from the DANDI Archive. All data is read in the
+browser, straight from the DANDI API and the files on S3; there is no server.
+
+| File | What | Change it? |
+|---|---|---|
+| `src/dashboard.config.ts` | the dandiset id, version and an optional title | rarely |
+| `src/layout.tsx` | **which panels appear, in what order and size**: `overview` (front page) and `assetPage(asset)` (one file) | yes |
+| `src/panels/*.tsx` | one component per overview panel | yes: add, edit, remove |
+| `src/session/*.tsx` | one component per panel of a file's page (usually an NWB session) | yes |
+| `src/dandi/` | reusable building blocks (DANDI API, hooks, grid, tables, NWB tree…) | add new reusable pieces here |
+| `src/App.tsx` | shell: header, routing, grid | only for page-level changes |
+| `src/styles.css` | page chrome | |
+
+## Panels
+
+A page is a list of `PanelSpec`s laid out on a 12-column grid:
+
+```tsx
+{ id: "subjects", title: "Subjects", span: 6, render: () => <SubjectsPanel /> }
+```
+
+`span` is columns out of 12 (12 = full width, 6 = half, 4 = a third). `height` (px) fixes the height
+(needed for canvases and plots that fill their box); otherwise a panel is as tall as its content.
+`flush: true` removes the padding. `actions` puts small controls in the title bar. Each panel has its
+own error boundary, so a failing panel shows its error instead of breaking the page.
+
+Write one file per panel, named `<Name>Panel.tsx`, exporting a component. Keep each panel focused on one
+question about the data ("How many sessions per subject?", "What does one trial look like?").
+
+## Data
+
+Everything below is exported from `src/dandi` (`import { … } from "../dandi"`):
+
+- `useDandiset()`: the version's metadata (`name`, `description`, `contributor`, `assetsSummary` with
+  species, approach, measurement techniques, `relatedResource`, …).
+- `useAssets({ glob?, max? })`: every file (`asset_id`, `path`, `size`), paged; `progress` while loading.
+- `useAssetMeta(assetId)`: one file's DANDI metadata (subject, session, techniques, contentUrl).
+- `parsePath(path)`: BIDS-style entities from a path: `subject`, `session`, `suffix`, `ext`, `entities`.
+- `useNwb(assetId)` / `openNwb(assetId)`: a figlets `RemoteH5` for an NWB file (range requests in
+  workers): `read(path, {slice})`, `tryRead(path)`, `info(path)` (kind, shape, dtype, attrs),
+  `keys(path)`, `refs(path)`. `useNwbValue(assetId, path)` reads one small dataset.
+- `useAsync(fn, deps)`: any other async work, as `{data, error, loading}`.
+- `Loaded`: renders a spinner, the error, or its children with the data.
+- Components: `DashboardGrid`, `StatTiles`, `SummaryStats`, `BarList` + `tally`, `KeyValue`, `Tags`,
+  `AssetTable` (sortable, filterable, click opens the file's page), `DandisetDescription`,
+  `Contributors`, `RelatedResources`, `NwbTree`, `NwbSessionInfo`, `Spinner`, `Empty`.
+- `VideoPlayer({ assetId })`: a video file (MP4) with its live status, the real error if it fails, the
+  codec and whether this browser can decode it, size, frame count and a direct link; `onVideo` gives you
+  the `<video>` element (e.g. to sync it with the figlets clock). `mp4Info(url, size)` reads the codec,
+  size, frames and duration from an MP4's header.
+- Links: `assetHref(asset)` (a file's page, `#/asset/<id>`), `neurosiftUrl(...)`, `dandisetUrl(...)`.
+
+Read big things lazily: list assets once (cached), open NWB files only when a page needs them, read
+slices of large datasets (`read(path, { slice: [0, 10000] })`), never whole recordings.
+
+## Files from other sites (videos, images, audio)
+
+The page runs cross-origin isolated (COEP) in the builder's preview. `fetch()` of DANDI and S3 works,
+but a `<video>`, `<audio>` or `<img>` whose file is on another site (such as the archive's S3 bucket) is
+**blocked unless it is requested in CORS mode**: set `crossOrigin="anonymous"` (the archive allows it).
+Without it the browser reports error 4 ("format not supported"), which looks like a codec problem but
+isn't. `VideoPlayer` does this for you. Also check the codec: some cameras record HEVC (H.265), which
+many browsers can't decode; `VideoPlayer` says so.
+
+## figlets (@figlets/lib1)
+
+For richer views use the figlets library (installed): timelines with a shared playhead, canvas plots
+(rasters, PSTHs, histograms, heatmaps, scatter), units tables, 3D scenes. Docs:
+`node_modules/@figlets/lib1/docs/recipes.md` and `docs/catalog.md`; examples in
+`node_modules/@figlets/lib1/examples/`. The theme is dark; use `var(--fg-text)`, `var(--fg-dim)`,
+`var(--fg-line)`, `var(--fg-link)`, `var(--fg-accent)` and `categoricalColor(name)` from
+`@figlets/lib1/core` for colours. The app is already wrapped in `<FigletsProvider>` (one shared clock).
+
+## Publishing
+
+The app is published as static files under an arbitrary sub-path: use relative URLs, hash routes
+(`#/…`), and prefix any localStorage keys with `dd-`.

@@ -1,0 +1,226 @@
+// The agent's tools, shared by both backends: OpenRouter (the loop runs in this page) and Claude Code
+// (the local helper serves them to `claude` over MCP and relays each call here). Every tool runs in
+// this tab: on the sandbox (files, shell, preview) or against the DANDI API.
+import { runtime } from "./runtime";
+import { formatSnapshot, interactPreview, screenshotPreview, snapshotPreview, type InteractArgs } from "./preview";
+import { assetMetaText, dandisetInfoText, listAssetsText, nwbReadText, nwbTreeText } from "./dandi";
+
+export interface ToolDef {
+  name: string;
+  description: string;
+  parameters: { type: "object"; properties: Record<string, unknown>; required: string[] };
+}
+
+const obj = (properties: Record<string, unknown> = {}, required: string[] = []) => ({ type: "object" as const, properties, required });
+const str = (description: string) => ({ type: "string", description });
+const num = (description: string) => ({ type: "number", description });
+
+export const TOOLS: ToolDef[] = [
+  { name: "list_files", description: "List all project files (excluding node_modules and dist).", parameters: obj() },
+  {
+    name: "read_file",
+    description: "Read a text file from the project (or from node_modules, e.g. node_modules/@figlets/lib1/docs/catalog.md).",
+    parameters: obj({ path: str("Path relative to the project root, e.g. src/layout.tsx") }, ["path"]),
+  },
+  {
+    name: "write_file",
+    description: "Create or overwrite a file with the complete given content. Parent folders are created automatically.",
+    parameters: obj({ path: str("Path relative to the project root"), content: str("Full file content") }, ["path", "content"]),
+  },
+  {
+    name: "edit_file",
+    description:
+      "Replace one exact occurrence of old_string with new_string in a file. old_string must match exactly (including whitespace) and be unique in the file.",
+    parameters: obj({ path: { type: "string" }, old_string: { type: "string" }, new_string: { type: "string" } }, ["path", "old_string", "new_string"]),
+  },
+  { name: "delete_file", description: "Delete a file or folder.", parameters: obj({ path: { type: "string" } }, ["path"]) },
+  {
+    name: "run_command",
+    description:
+      'Run a shell command in the project root and return its output, e.g. "npx tsc --noEmit", "npm run build" or "npm install zustand". Must terminate; never start servers.',
+    parameters: obj({ command: { type: "string" } }, ["command"]),
+  },
+  { name: "get_dev_server_logs", description: "Recent output of the running Vite dev server, plus uncaught errors and console errors from the preview page.", parameters: obj() },
+  {
+    name: "view_preview",
+    description:
+      "Look at the running dashboard in the preview: a text outline (visible text, interactive elements with refs, canvases, " +
+      "recent console messages) plus a screenshot of the visible viewport when the model accepts images.",
+    parameters: obj({ screenshot: { type: "boolean", description: "Include a screenshot (default true). Use false for a cheap text-only look." } }),
+  },
+  {
+    name: "interact_preview",
+    description:
+      "Interact with the running dashboard, then return the updated text outline. Target an element by ref (from the latest " +
+      "outline), CSS selector, or viewport x/y. With a ref, x/y are offsets inside that element (e.g. a point on a canvas).",
+    parameters: obj(
+      {
+        action: { type: "string", enum: ["click", "type", "select", "press", "scroll", "hover"] },
+        ref: str("Element ref such as e12"),
+        selector: str("CSS selector (alternative to ref)"),
+        x: { type: "number" },
+        y: { type: "number" },
+        text: str("Text to type, or the option to select (value or label)"),
+        submit: { type: "boolean", description: "With type: press Enter / submit the form afterwards" },
+        key: str('With press: the key, e.g. Enter, Escape, ArrowRight, " " (space)'),
+        deltaY: num("With scroll: pixels to scroll down (negative = up)"),
+        waitMs: num("How long to wait before reading the page again (default 500)"),
+      },
+      ["action"],
+    ),
+  },
+  {
+    name: "dandi_dandiset_info",
+    description:
+      "Metadata of a dandiset version: name, description, counts, species, approaches, measurement techniques, variables measured, contributors, related papers. Defaults to this dashboard's dandiset.",
+    parameters: obj({ dandiset_id: str("6-digit id; default: this dashboard's"), version: str('Version or "draft"; default: this dashboard\'s') }),
+  },
+  {
+    name: "dandi_list_assets",
+    description:
+      "Summarise a dandiset's files (counts and sizes by extension, subjects, sessions) and list a sample of them with asset ids, spread across the listing. Use glob to narrow, e.g. \"sub-M1/*\" or \"*ecephys*\".",
+    parameters: obj({
+      glob: str("Glob over paths (optional)"),
+      limit: num("How many paths to list (default 60, max 500)"),
+      dandiset_id: str("default: this dashboard's"),
+      version: str("default: this dashboard's"),
+    }),
+  },
+  {
+    name: "dandi_asset_info",
+    description: "Full DANDI metadata of one file (subject, species, age, sex, session, approach, techniques, variables measured).",
+    parameters: obj({ asset_id: str("The asset id") }, ["asset_id"]),
+  },
+  {
+    name: "nwb_tree",
+    description:
+      "Structure of an NWB file on DANDI, read remotely without downloading it: groups with neurodata_type, description and table columns; datasets with shape, dtype, unit, rate. " +
+      "Use it on a few representative files before designing views of their contents.",
+    parameters: obj(
+      {
+        asset: str("asset_id (preferred) or a path/glob of this dashboard's dandiset"),
+        root: str('Group to start from (default "/"), e.g. "/processing/behavior"'),
+        depth: num("Levels below root (default 4)"),
+      },
+      ["asset"],
+    ),
+  },
+  {
+    name: "nwb_read",
+    description:
+      "Read a few values of one dataset of an NWB file (plus its attributes), e.g. the first trials' start times, a table column, units' spike_times_index. Keep counts small.",
+    parameters: obj(
+      {
+        asset: str("asset_id (preferred) or a path/glob of this dashboard's dandiset"),
+        path: str('Dataset path, e.g. "/intervals/trials/start_time"'),
+        start: num("First row (default 0)"),
+        count: num("Number of rows (default 20, max 500)"),
+      },
+      ["asset", "path"],
+    ),
+  },
+];
+
+export const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
+
+const MAX_TOOL_OUTPUT = 12_000;
+
+function truncate(s: string, max = MAX_TOOL_OUTPUT): string {
+  if (s.length <= max) return s;
+  return `[…${s.length - max} earlier characters omitted…]\n` + s.slice(-max);
+}
+
+export interface ToolContext {
+  dandisetId: string;
+  version: string;
+  vision?: boolean; // false: the model can't take images, so view_preview returns text only
+}
+
+export interface ToolResult {
+  result: string;
+  changed: boolean; // files may have changed
+  image?: string; // view_preview's screenshot (JPEG data URL)
+}
+
+export async function executeTool(name: string, args: Record<string, any>, ctx: ToolContext): Promise<ToolResult> {
+  const id = String(args.dandiset_id ?? ctx.dandisetId).replace(/^DANDI:/i, "");
+  const version = String(args.version ?? (args.dandiset_id && args.dandiset_id !== ctx.dandisetId ? "draft" : ctx.version));
+  try {
+    switch (name) {
+      case "list_files":
+        return { result: (await runtime.listFiles()).join("\n") || "(no files)", changed: false };
+      case "read_file":
+        return { result: truncate(await runtime.readFile(args.path), 100_000), changed: false };
+      case "write_file":
+        await runtime.writeFile(args.path, args.content ?? "");
+        return { result: `Wrote ${args.path} (${(args.content ?? "").length} chars)`, changed: true };
+      case "edit_file": {
+        const content = await runtime.readFile(args.path);
+        const count = content.split(args.old_string).length - 1;
+        if (!args.old_string || count === 0) return { result: `Error: old_string not found in ${args.path}. Read the file and try again.`, changed: false };
+        if (count > 1) return { result: `Error: old_string appears ${count} times in ${args.path}. Include more surrounding context.`, changed: false };
+        await runtime.writeFile(args.path, content.replace(args.old_string, () => args.new_string ?? ""));
+        return { result: `Edited ${args.path}`, changed: true };
+      }
+      case "delete_file":
+        await runtime.remove(args.path);
+        return { result: `Deleted ${args.path}`, changed: true };
+      case "run_command": {
+        const cmd = String(args.command ?? "").trim();
+        if (/^(npm\s+(run\s+)?(dev|start)|npx\s+vite\s*$|vite\s*$)/.test(cmd))
+          return { result: "Refused: the dev server is already running and managed for you.", changed: false };
+        const { exitCode, output } = await runtime.run(cmd);
+        return { result: `exit code: ${exitCode ?? "timeout"}\n${truncate(output.trim()) || "(no output)"}`, changed: true };
+      }
+      case "get_dev_server_logs": {
+        const s = runtime.getState();
+        return {
+          result: `dev server status: ${s.status}${s.message ? ` (${s.message})` : ""}\n` + (truncate(runtime.getDevLog().trim(), 6000) || "(no output yet)"),
+          changed: false,
+        };
+      }
+      case "view_preview": {
+        const text = formatSnapshot(await snapshotPreview());
+        const wantShot = args.screenshot !== false && ctx.vision !== false;
+        if (!wantShot) {
+          const note = ctx.vision === false ? "\n\n(Screenshots aren't available: the current model doesn't accept images.)" : "";
+          return { result: truncate(text) + note, changed: false };
+        }
+        try {
+          const shot = await screenshotPreview();
+          return { result: truncate(text) + `\n\nA screenshot (${shot.width}×${shot.height}) follows.`, changed: false, image: shot.dataUrl };
+        } catch (err) {
+          return { result: truncate(text) + `\n\n(Screenshot failed: ${(err as Error)?.message ?? err})`, changed: false };
+        }
+      }
+      case "interact_preview":
+        return { result: truncate(formatSnapshot(await interactPreview(args as InteractArgs))), changed: false };
+      case "dandi_dandiset_info":
+        return { result: await dandisetInfoText(id, version), changed: false };
+      case "dandi_list_assets":
+        return { result: truncate(await listAssetsText(id, version, { glob: args.glob, limit: args.limit }), 40_000), changed: false };
+      case "dandi_asset_info":
+        return { result: await assetMetaText(String(args.asset_id)), changed: false };
+      case "nwb_tree":
+        return { result: truncate(await nwbTreeText(ctx.dandisetId, ctx.version, String(args.asset), args.root ?? "/", Number(args.depth) || 4), 40_000), changed: false };
+      case "nwb_read":
+        return {
+          result: await nwbReadText(ctx.dandisetId, ctx.version, String(args.asset), String(args.path), Number(args.start) || 0, Number(args.count) || 20),
+          changed: false,
+        };
+      default:
+        return { result: `Error: unknown tool "${name}"`, changed: false };
+    }
+  } catch (err) {
+    return { result: `Error: ${(err as Error)?.message ?? String(err)}`, changed: false };
+  }
+}
+
+/** Parse a tool call's JSON arguments (OpenRouter streams them as a string). */
+export function parseArgs(raw: string): Record<string, any> | string {
+  try {
+    return raw.trim() ? JSON.parse(raw) : {};
+  } catch {
+    return `Error: arguments were not valid JSON: ${raw.slice(0, 200)}`;
+  }
+}
