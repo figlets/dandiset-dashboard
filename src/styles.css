@@ -1251,3 +1251,193 @@ pre {
 .backend-switch button {
   flex: 1;
 }
+
+/* ---- settings ---- */
+.settings-modal {
+  width: min(560px, 100%);
+}
+.settings-modal .modal-header {
+  gap: 16px;
+  justify-content: flex-start;
+}
+.settings-modal .modal-header .icon-btn {
+  margin-left: auto;
+}
+.settings-tabs {
+  display: flex;
+  gap: 2px;
+  background: var(--panel-2);
+  border-radius: var(--radius);
+  padding: 3px;
+}
+.settings-tabs button {
+  border: none;
+  background: none;
+  padding: 4px 14px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+}
+.settings-tabs button.active {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+}
+.settings-body {
+  padding: 16px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.backend-cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.backend-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+.backend-card:hover {
+  border-color: var(--muted);
+}
+.backend-card.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.backend-title {
+  font-weight: 600;
+}
+.backend-sub {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.field {
+  display: flex;
+  flex-direction: column;
+}
+.field .field-label,
+.steps .field-label {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.field-value {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 24px;
+}
+.field-value code {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+}
+.field-value .link-btn {
+  font-size: 13px;
+  color: var(--muted);
+}
+.field-value .link-btn:first-of-type {
+  margin-left: auto;
+}
+.field-links {
+  display: flex;
+  gap: 14px;
+  margin-top: 8px;
+  font-size: 13px;
+}
+.field-links a,
+.field-links .link-btn {
+  color: var(--accent);
+  font-size: 13px;
+}
+.field-error {
+  margin-top: 6px;
+  color: var(--err);
+  font-size: 12.5px;
+}
+.ok-mark {
+  color: var(--ok);
+  font-weight: 700;
+}
+.warn-mark {
+  color: var(--warn);
+  font-weight: 700;
+}
+.muted {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.model-current {
+  font-weight: 550;
+}
+.model-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.model-picker .model-list {
+  min-height: 0;
+  max-height: 260px;
+}
+.model-picker .model-row {
+  justify-content: space-between;
+  padding: 6px 10px;
+  font: inherit;
+  color: inherit;
+}
+.model-picker .model-row-name {
+  display: block;
+}
+.model-picker > .link-btn {
+  align-self: flex-start;
+  font-size: 13px;
+  color: var(--muted);
+}
+.steps {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.steps li::marker {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.steps .cmd-box {
+  margin-bottom: 0;
+}
+.model-segmented {
+  align-self: flex-start;
+}
+.how {
+  font-size: 13px;
+  color: var(--muted);
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.how summary {
+  cursor: pointer;
+}
+.how p {
+  margin: 8px 0 0;
+  line-height: 1.45;
+}
+.how code {
+  font-family: var(--mono);
+  font-size: 12px;
+}

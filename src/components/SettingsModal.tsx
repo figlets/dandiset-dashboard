@@ -1,89 +1,7 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { Backend, Settings } from "../lib/storage";
 import { formatPrice, startOAuth, suggestedModels, type ModelInfo } from "../lib/openrouter";
 import { helper, HELPER_COMMAND, HELPER_COMMAND_FROM_CLONE } from "../lib/helper";
-
-const CLAUDE_MODELS: { id: string; label: string }[] = [
-  { id: "", label: "Default (your Claude Code setting)" },
-  { id: "sonnet", label: "Sonnet" },
-  { id: "opus", label: "Opus" },
-  { id: "haiku", label: "Haiku (fastest)" },
-  { id: "fable", label: "Fable" },
-];
-
-/** Connect to the local helper, which runs the agent on the user's own Claude Code. */
-function ClaudeCodeSection({ sectionRef, settings, onChange }: { sectionRef: RefObject<HTMLElement | null>; settings: Settings; onChange: (p: Partial<Settings>) => void }) {
-  const link = useSyncExternalStore(helper.subscribe, helper.getState);
-  const [code, setCode] = useState(link.code);
-  const active = link.status === "connected" || link.status === "connecting";
-  const connect = () => code.trim() && helper.connect(code);
-
-  return (
-    <section className="settings-section" ref={sectionRef}>
-      <h3>Claude Code (your Claude subscription)</h3>
-      <p className="hint">
-        Runs the agent on the Claude Code installed on this computer, with your own login. Start the helper in a
-        terminal, then paste the pairing code it prints (or open the link it prints). Claude gets no access to your
-        computer: its only tools are this page's (the in-browser sandbox and DANDI). The connection goes only to
-        127.0.0.1. For your own use: don't run the helper for other people's use of this page.
-      </p>
-      <div className="cmd-box">
-        <code>{HELPER_COMMAND}</code>
-        <button className="btn btn-small" onClick={() => navigator.clipboard?.writeText(HELPER_COMMAND)}>
-          Copy
-        </button>
-      </div>
-      <div className="key-row">
-        <input
-          placeholder="Pairing code, e.g. 51745-k3f9x2p8q7"
-          value={code}
-          onChange={(e) => setCode(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && connect()}
-          autoComplete="off"
-          spellCheck={false}
-          disabled={active}
-        />
-        {active ? (
-          <button className="btn" onClick={() => helper.disconnect()}>
-            Disconnect
-          </button>
-        ) : (
-          <button className="btn btn-primary" onClick={connect} disabled={!code.trim()}>
-            Connect
-          </button>
-        )}
-      </div>
-      <div className="key-actions">
-        <label className="inline-field">
-          Model
-          <select value={settings.claudeModel} onChange={(e) => onChange({ claudeModel: e.target.value })}>
-            {CLAUDE_MODELS.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <span className={"key-status bridge-status " + (link.mismatch ? "error" : link.status)}>
-          {link.status === "off" ? "Not connected" : link.message || link.status}
-        </span>
-      </div>
-      <details className="bridge-setup">
-        <summary>Notes</summary>
-        <span>
-          Needs Node 18+ and Claude Code installed and logged in (run <code>claude</code> once). From a clone of this
-          repository you can also run <code>{HELPER_COMMAND_FROM_CLONE}</code> (after <code>npm install</code> in
-          helper/).
-        </span>
-        <span>
-          Chrome and Firefox ask once to let this site reach your device; allow it. Safari blocks this from the https
-          site: run the builder locally (<code>npm run dev</code>) to use Claude Code with Safari.
-        </span>
-        <span>If ANTHROPIC_API_KEY is set where the helper runs, it is ignored (pass --use-api-key to use it).</span>
-      </details>
-    </section>
-  );
-}
 
 export type SettingsFocus = false | "ai" | "figpack";
 
@@ -96,26 +14,18 @@ interface Props {
   onClose: () => void;
 }
 
-type SortKey = "price" | "newest" | "name";
+const CLAUDE_MODELS: { id: string; label: string }[] = [
+  { id: "", label: "Default" },
+  { id: "sonnet", label: "Sonnet" },
+  { id: "opus", label: "Opus" },
+  { id: "haiku", label: "Haiku" },
+  { id: "fable", label: "Fable" },
+];
+
+const mask = (key: string) => `··· ${key.slice(-4)}`;
 
 export default function SettingsModal({ settings, focus, models, modelsError, onChange, onClose }: Props) {
-  const [keyDraft, setKeyDraft] = useState(settings.apiKey);
-  const [figpackDraft, setFigpackDraft] = useState(settings.figpackApiKey);
-  const [showFigpack, setShowFigpack] = useState(false);
-  const figpackRef = useRef<HTMLElement>(null);
-  const claudeRef = useRef<HTMLElement>(null);
-
-  useEffect(() => {
-    const target = focus === "figpack" ? figpackRef.current : focus === "ai" && settings.backend === "claude-code" ? claudeRef.current : null;
-    if (target) {
-      target.scrollIntoView({ block: "nearest" });
-      target.querySelector("input")?.focus();
-    }
-  }, [focus]);
-  const [showKey, setShowKey] = useState(false);
-  const [query, setQuery] = useState("");
-  const [view, setView] = useState<"suggested" | "all">("suggested");
-  const [sort, setSort] = useState<SortKey>("price");
+  const [tab, setTab] = useState<"ai" | "publishing">(focus === "figpack" ? "publishing" : "ai");
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -123,206 +33,339 @@ export default function SettingsModal({ settings, focus, models, modelsError, on
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const suggested = useMemo(() => (models ? suggestedModels(models) : []), [models]);
-
-  const list = useMemo(() => {
-    if (!models) return [];
-    const q = query.trim().toLowerCase();
-    const base = view === "suggested" && !q ? suggested : models;
-    const filtered = q ? base.filter((m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)) : base;
-    return [...filtered].sort((a, b) =>
-      sort === "price"
-        ? a.promptPrice + a.completionPrice - (b.promptPrice + b.completionPrice)
-        : sort === "newest"
-          ? b.created - a.created
-          : a.name.localeCompare(b.name),
-    );
-  }, [models, suggested, query, view, sort]);
-
-  const saveKey = () => onChange({ apiKey: keyDraft.trim() });
-
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div className="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <header className="modal-header">
           <h2 id="settings-title">Settings</h2>
+          <div className="settings-tabs" role="tablist">
+            <button role="tab" aria-selected={tab === "ai"} className={tab === "ai" ? "active" : ""} onClick={() => setTab("ai")}>
+              AI
+            </button>
+            <button role="tab" aria-selected={tab === "publishing"} className={tab === "publishing" ? "active" : ""} onClick={() => setTab("publishing")}>
+              Publishing
+            </button>
+          </div>
           <button className="icon-btn" aria-label="Close" onClick={onClose}>
             ×
           </button>
         </header>
-
-        <section className="settings-section">
-          <h3>AI</h3>
-          <div className="segmented backend-switch" role="radiogroup" aria-label="AI backend">
-            {(
-              [
-                ["openrouter", "OpenRouter API key"],
-                ["claude-code", "Claude Code on this computer"],
-              ] as [Backend, string][]
-            ).map(([id, label]) => (
-              <button key={id} role="radio" aria-checked={settings.backend === id} className={settings.backend === id ? "active" : ""} onClick={() => onChange({ backend: id })}>
-                {label}
-              </button>
-            ))}
-          </div>
-        </section>
-
-        {settings.backend === "claude-code" && <ClaudeCodeSection sectionRef={claudeRef} settings={settings} onChange={onChange} />}
-
-        {settings.backend === "openrouter" && (
-        <section className="settings-section">
-          <h3>OpenRouter API key</h3>
-          <p className="hint">
-            Usage is billed to your own OpenRouter account. The key is stored only in this browser and sent only to
-            openrouter.ai.
-          </p>
-          <div className="key-row">
-            <input
-              type={showKey ? "text" : "password"}
-              placeholder="sk-or-v1-…"
-              value={keyDraft}
-              onChange={(e) => setKeyDraft(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && saveKey()}
-              autoComplete="off"
-              spellCheck={false}
-            />
-            <button className="btn" onClick={() => setShowKey(!showKey)}>
-              {showKey ? "Hide" : "Show"}
-            </button>
-            <button className="btn btn-primary" onClick={saveKey} disabled={keyDraft.trim() === settings.apiKey}>
-              Save
-            </button>
-          </div>
-          <div className="key-actions">
-            <button className="btn" onClick={() => startOAuth()}>
-              Connect with OpenRouter
-            </button>
-            <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noreferrer">
-              Get a key ↗
-            </a>
-            {settings.apiKey && (
-              <button
-                className="link-btn danger"
-                onClick={() => {
-                  setKeyDraft("");
-                  onChange({ apiKey: "" });
-                }}
-              >
-                Remove key
-              </button>
-            )}
-            <span className={"key-status " + (settings.apiKey ? "ok" : "")}>{settings.apiKey ? "Key saved" : "No key"}</span>
-          </div>
-        </section>
+        {tab === "ai" ? (
+          <AiTab settings={settings} models={models} modelsError={modelsError} onChange={onChange} />
+        ) : (
+          <PublishingTab settings={settings} onChange={onChange} />
         )}
+      </div>
+    </div>
+  );
+}
 
+// ---- AI ----
 
-        {settings.backend === "openrouter" && (
-        <section className="settings-section models-section">
-          <h3>Model</h3>
-          <p className="hint">Only models that support tool calling are listed. Prices are USD per 1M input / output tokens.</p>
-          <div className="model-controls">
-            <input type="search" placeholder="Search models…" value={query} onChange={(e) => setQuery(e.target.value)} />
-            <div className="segmented">
-              <button className={view === "suggested" ? "active" : ""} onClick={() => setView("suggested")}>
-                Suggested
+const BACKENDS: { id: Backend; title: string; sub: string }[] = [
+  { id: "openrouter", title: "OpenRouter", sub: "Your API key, pay per use" },
+  { id: "claude-code", title: "Claude Code", sub: "Your Claude subscription, via this computer" },
+];
+
+function AiTab({ settings, models, modelsError, onChange }: { settings: Settings; models: ModelInfo[] | null; modelsError: string | null; onChange: (p: Partial<Settings>) => void }) {
+  return (
+    <div className="settings-body">
+      <div className="backend-cards" role="radiogroup" aria-label="AI backend">
+        {BACKENDS.map((b) => (
+          <button
+            key={b.id}
+            role="radio"
+            aria-checked={settings.backend === b.id}
+            aria-label={`${b.title}: ${b.sub}`}
+            className={"backend-card" + (settings.backend === b.id ? " active" : "")}
+            onClick={() => onChange({ backend: b.id })}
+          >
+            <span className="backend-title">{b.title}</span>
+            <span className="backend-sub">{b.sub}</span>
+          </button>
+        ))}
+      </div>
+      {settings.backend === "openrouter" ? (
+        <OpenRouterSettings settings={settings} models={models} modelsError={modelsError} onChange={onChange} />
+      ) : (
+        <ClaudeCodeSettings settings={settings} onChange={onChange} />
+      )}
+    </div>
+  );
+}
+
+/** A secret saved in this browser: one line when set, an input when not (or when changing it). */
+function KeyField({ label, value, placeholder, onSave, extra }: { label: string; value: string; placeholder: string; onSave: (v: string) => void; extra?: ReactNode }) {
+  const [editing, setEditing] = useState(!value);
+  const [draft, setDraft] = useState("");
+  useEffect(() => setEditing(!value), [value]);
+  const save = () => {
+    if (!draft.trim()) return;
+    onSave(draft.trim());
+    setDraft("");
+  };
+  return (
+    <div className="field">
+      <div className="field-label">{label}</div>
+      {editing ? (
+        <div className="key-row">
+          <input
+            type="password"
+            placeholder={placeholder}
+            value={draft}
+            autoFocus={!!value}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && save()}
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <button className="btn btn-primary" onClick={save} disabled={!draft.trim()}>
+            Save
+          </button>
+          {value && (
+            <button className="btn" onClick={() => setEditing(false)}>
+              Cancel
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="field-value">
+          <span className="ok-mark">✓</span> Saved <code>{mask(value)}</code>
+          <button className="link-btn" onClick={() => setEditing(true)}>
+            Change
+          </button>
+          <button className="link-btn danger" onClick={() => onSave("")}>
+            Remove
+          </button>
+        </div>
+      )}
+      {extra}
+    </div>
+  );
+}
+
+function OpenRouterSettings({ settings, models, modelsError, onChange }: { settings: Settings; models: ModelInfo[] | null; modelsError: string | null; onChange: (p: Partial<Settings>) => void }) {
+  const [picking, setPicking] = useState(false);
+  const [query, setQuery] = useState("");
+  const [all, setAll] = useState(false);
+  const suggested = useMemo(() => (models ? suggestedModels(models) : []), [models]);
+  const current = models?.find((m) => m.id === settings.model);
+  const list = useMemo(() => {
+    if (!models) return [];
+    const q = query.trim().toLowerCase();
+    const base = q || all ? models : suggested;
+    const hits = q ? base.filter((m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)) : base;
+    return [...hits].sort((a, b) => a.promptPrice + a.completionPrice - (b.promptPrice + b.completionPrice));
+  }, [models, suggested, query, all]);
+
+  return (
+    <>
+      <KeyField
+        label="API key"
+        value={settings.apiKey}
+        placeholder="sk-or-v1-…"
+        onSave={(apiKey) => onChange({ apiKey })}
+        extra={
+          !settings.apiKey && (
+            <div className="field-links">
+              <button className="link-btn" onClick={() => startOAuth()}>
+                Connect with OpenRouter instead
               </button>
-              <button className={view === "all" ? "active" : ""} onClick={() => setView("all")}>
-                All{models ? ` (${models.length})` : ""}
+              <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noreferrer">
+                Get a key ↗
+              </a>
+            </div>
+          )
+        }
+      />
+      <div className="field">
+        <div className="field-label">Model</div>
+        {!picking ? (
+          <div className="field-value">
+            <span className="model-current">{current?.name ?? (settings.model || "None chosen")}</span>
+            {current && (
+              <span className="muted">
+                {formatPrice(current.promptPrice)} / {formatPrice(current.completionPrice)} per 1M tokens
+              </span>
+            )}
+            <button className="link-btn" onClick={() => setPicking(true)}>
+              Change
+            </button>
+          </div>
+        ) : (
+          <div className="model-picker">
+            <div className="key-row">
+              <input type="search" autoFocus placeholder={`Search ${models?.length ?? ""} models…`} value={query} onChange={(e) => setQuery(e.target.value)} />
+              <button className="btn" onClick={() => setPicking(false)}>
+                Done
               </button>
             </div>
-            <select value={sort} onChange={(e) => setSort(e.target.value as SortKey)} aria-label="Sort models">
-              <option value="price">Cheapest</option>
-              <option value="newest">Newest</option>
-              <option value="name">Name</option>
-            </select>
-          </div>
-          <div className="model-list" role="listbox" aria-label="Models">
-            {modelsError && <div className="banner error">{modelsError}</div>}
-            {!models && !modelsError && <div className="hint">Loading models…</div>}
-            {list.map((m) => {
-              const family = suggested.find((s) => s.id === m.id)?.family;
-              return (
+            <div className="model-list" role="listbox" aria-label="Models">
+              {modelsError && <div className="banner error">{modelsError}</div>}
+              {!models && !modelsError && <div className="muted">Loading models…</div>}
+              {list.map((m) => (
                 <button
                   key={m.id}
                   role="option"
                   aria-selected={m.id === settings.model}
                   className={"model-row" + (m.id === settings.model ? " selected" : "")}
-                  onClick={() => onChange({ model: m.id })}
+                  onClick={() => {
+                    onChange({ model: m.id });
+                    setPicking(false);
+                  }}
+                  title={m.id}
                 >
-                  <span className="model-row-main">
-                    <span className="model-row-name">
-                      {m.name}
-                      {family && <span className="tag">{family}</span>}
-                      {m.vision && (
-                        <span className="tag" title="Accepts images: the agent can see screenshots of the preview">
-                          images
-                        </span>
-                      )}
-                    </span>
-                    <code className="model-row-id">{m.id}</code>
+                  <span className="model-row-name">
+                    {m.name}
+                    {!m.vision && <span className="muted"> · no screenshots</span>}
                   </span>
                   <span className="model-row-price">
                     {formatPrice(m.promptPrice)} / {formatPrice(m.completionPrice)}
-                    <small>{m.contextLength ? `${Math.round(m.contextLength / 1000)}K ctx` : ""}</small>
                   </span>
                 </button>
-              );
-            })}
-            {models && !list.length && <div className="hint">No models match.</div>}
+              ))}
+              {models && !list.length && <div className="muted">No models match.</div>}
+            </div>
+            {!query && (
+              <button className="link-btn" onClick={() => setAll(!all)}>
+                {all ? "Show suggested only" : `Show all ${models?.length ?? ""} models`}
+              </button>
+            )}
           </div>
-        </section>
         )}
+      </div>
+      <details className="how">
+        <summary>How this works</summary>
+        <p>
+          The agent runs in this page and calls OpenRouter with your key; usage is billed to your OpenRouter account.
+          The key is stored only in this browser and sent only to openrouter.ai. Prices are USD per million input /
+          output tokens. Models marked "no screenshots" can't see the preview, only its text outline.
+        </p>
+      </details>
+    </>
+  );
+}
 
-        <section className="settings-section" ref={figpackRef}>
-          <h3>figpack API key</h3>
-          <p className="hint">
-            Used by "Publish to figpack". Each publish becomes a new figure on figures.figpack.org. Figures expire
-            after 24 hours unless you pin or renew them in figpack-manage. The key is stored only in this browser and
-            sent only to figpack-api.figpack.org.
-          </p>
-          <div className="key-row">
-            <input
-              type={showFigpack ? "text" : "password"}
-              placeholder="figpack API key"
-              value={figpackDraft}
-              onChange={(e) => setFigpackDraft(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && onChange({ figpackApiKey: figpackDraft.trim() })}
-              autoComplete="off"
-              spellCheck={false}
-            />
-            <button className="btn" onClick={() => setShowFigpack(!showFigpack)}>
-              {showFigpack ? "Hide" : "Show"}
-            </button>
-            <button
-              className="btn btn-primary"
-              onClick={() => onChange({ figpackApiKey: figpackDraft.trim() })}
-              disabled={figpackDraft.trim() === settings.figpackApiKey}
-            >
-              Save
+function ClaudeCodeSettings({ settings, onChange }: { settings: Settings; onChange: (p: Partial<Settings>) => void }) {
+  const link = useSyncExternalStore(helper.subscribe, helper.getState);
+  const [code, setCode] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [tried, setTried] = useState(false); // show connection errors only for a try made here, not a stale one
+  const connect = () => {
+    if (!code.trim()) return;
+    setTried(true);
+    helper.connect(code);
+  };
+  const connected = link.status === "connected";
+  const ok = connected && !!link.claudeVersion && !link.mismatch;
+
+  return (
+    <>
+      {connected || link.status === "connecting" ? (
+        <div className="field">
+          <div className="field-label">Helper</div>
+          <div className="field-value">
+            <span className={ok ? "ok-mark" : "warn-mark"}>{ok ? "✓" : link.status === "connecting" ? "…" : "!"}</span>
+            <span>{link.status === "connecting" ? "Connecting…" : ok ? `Connected · ${link.claudeVersion}` : link.message}</span>
+            <button className="link-btn" onClick={() => helper.disconnect()}>
+              Disconnect
             </button>
           </div>
-          <div className="key-actions">
+        </div>
+      ) : (
+        <ol className="steps">
+          <li>
+            <div className="field-label">Run the helper in a terminal</div>
+            <div className="cmd-box">
+              <code>{HELPER_COMMAND}</code>
+              <button
+                className="btn btn-small"
+                onClick={() => {
+                  navigator.clipboard?.writeText(HELPER_COMMAND);
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1500);
+                }}
+              >
+                {copied ? "Copied" : "Copy"}
+              </button>
+            </div>
+          </li>
+          <li>
+            <div className="field-label">Open the link it prints, or paste its pairing code</div>
+            <div className="key-row">
+              <input
+                placeholder="e.g. 51745-k3f9x2p8q7"
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && connect()}
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <button className="btn btn-primary" onClick={connect} disabled={!code.trim()}>
+                Connect
+              </button>
+            </div>
+            {tried && link.status === "error" && <div className="field-error">{link.message}</div>}
+          </li>
+        </ol>
+      )}
+      <div className="field">
+        <div className="field-label">Model</div>
+        <div className="segmented model-segmented">
+          {CLAUDE_MODELS.map((m) => (
+            <button key={m.id} className={settings.claudeModel === m.id ? "active" : ""} onClick={() => onChange({ claudeModel: m.id })}>
+              {m.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <details className="how">
+        <summary>How this works</summary>
+        <p>
+          The helper runs the Claude Code installed on this computer (needs Node 18+, and Claude Code logged in: run{" "}
+          <code>claude</code> once). This page starts each turn; Claude's only tools are this page's (the in-browser
+          sandbox and DANDI), so it can't read or change anything on your computer. The connection goes only to
+          127.0.0.1. "Default" uses your Claude Code model setting.
+        </p>
+        <p>
+          For your own use with your own subscription: don't run the helper so that other people can use it. If
+          ANTHROPIC_API_KEY is set where the helper runs, it's ignored (start it with <code>--use-api-key</code> to use it).
+        </p>
+        <p>
+          Chrome and Firefox ask once to let this site reach your computer: allow it. Safari blocks it from the https
+          site: run the builder locally instead. From a clone of the repository: <code>{HELPER_COMMAND_FROM_CLONE}</code>.
+        </p>
+      </details>
+    </>
+  );
+}
+
+// ---- publishing ----
+
+function PublishingTab({ settings, onChange }: { settings: Settings; onChange: (p: Partial<Settings>) => void }) {
+  return (
+    <div className="settings-body">
+      <KeyField
+        label="figpack API key"
+        value={settings.figpackApiKey}
+        placeholder="figpack API key"
+        onSave={(figpackApiKey) => onChange({ figpackApiKey })}
+        extra={
+          <div className="field-links">
             <a href="https://manage.figpack.org" target="_blank" rel="noreferrer">
               figpack-manage ↗
             </a>
-            {settings.figpackApiKey && (
-              <button
-                className="link-btn danger"
-                onClick={() => {
-                  setFigpackDraft("");
-                  onChange({ figpackApiKey: "" });
-                }}
-              >
-                Remove key
-              </button>
-            )}
-            <span className={"key-status " + (settings.figpackApiKey ? "ok" : "")}>
-              {settings.figpackApiKey ? "Key saved" : "No key"}
-            </span>
           </div>
-        </section>
-      </div>
+        }
+      />
+      <details className="how">
+        <summary>How this works</summary>
+        <p>
+          "Publish to figpack" builds the dashboard and uploads it as a new figure on figures.figpack.org, with a new
+          URL each time. Figures expire after 24 hours unless you pin or renew them in figpack-manage. The key is
+          stored only in this browser and sent only to figpack-api.figpack.org.
+        </p>
+      </details>
     </div>
   );
 }
