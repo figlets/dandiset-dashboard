@@ -1,4 +1,4 @@
-import { Loaded, RelatedResources, useDandiset } from "../dandi";
+import { Loaded, RelatedResources, useDandiset } from "@figlets/lib1/dandi";
 
 export function ResourcesPanel() {
   const meta = useDandiset();

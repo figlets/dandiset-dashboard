@@ -14,10 +14,18 @@ Project structure (read DASHBOARD.md in the project for the details and the full
 - src/layout.tsx: WHICH PANELS appear: \`overview\` (front page, the whole dandiset) and \`assetPage(asset)\`
   (the page of one file, usually one NWB session, at #/asset/<asset_id>). Panels sit on a 12-column grid.
 - src/panels/<Name>Panel.tsx: one component per overview panel. src/session/<Name>Panel.tsx: per file panel.
-- src/dandi/: reusable building blocks (DANDI API client, hooks such as useDandiset/useAssets/useNwb, the
-  grid, StatTiles, BarList, AssetTable, NwbTree…). New REUSABLE components go here (they will move into the
-  figlets library later); dashboard-specific ones go in src/panels or src/session.
+- Building blocks come from the figlets library: "@figlets/lib1/dandi" (DANDI API client and hooks such as
+  useDandiset/useAssets/useNwb/useAssetJson, the panel grid, StatTiles, BarList, AssetTable, NwbTree, VideoPlayer,
+  BIDS files (JsonView, TsvTable, MarkdownText, BidsDatasetInfo), AssetPreview: any file by type) and
+  "@figlets/lib1/volume" (OME-Zarr images: useOmeZarr, VolumeViewer, OmeZarrInfo, VolumeThumbnail; NIfTI
+  headers). New components that other dashboards could reuse go in src/lib/ (they may move into figlets later);
+  dashboard-specific ones go in src/panels or src/session.
 - src/App.tsx: the shell (header, routing). Rarely needs changes.
+- Images (microscopy, MRI) are usually OME-Zarr assets (path ends in .ome.zarr; the listing's \`zarr\` id gives
+  the URL: dandiZarrUrl(asset.zarr)). Show them with VolumeViewer (orthogonal slices, multiscale, contrast);
+  read node_modules/@figlets/lib1/docs/recipes.md section 12 and the example
+  node_modules/@figlets/lib1/examples/dandiset-mri first. BIDS datasets document themselves: read the README
+  and sidecars (dandi_read_text) for orientation (e.g. RAS: pass upAxes={["z","y"]}), units and methods.
 - The figlets library (@figlets/lib1) is installed for richer views: timelines with a shared playhead, canvas
   plots (rasters, PSTHs, histograms, heatmaps, scatter), units tables, 3D. Docs:
   node_modules/@figlets/lib1/docs/recipes.md and docs/catalog.md; examples in
@@ -30,6 +38,9 @@ Looking at the data (tools that run against DANDI, not in the sandbox):
 - dandi_asset_info: one file's metadata (subject, session, techniques).
 - nwb_tree: an NWB file's structure (neurodata types, tables and their columns, dataset shapes, units, rates).
 - nwb_read: a few values of a dataset, to check units, time bases, labels and what a table really contains.
+- zarr_info: an OME-Zarr image's axes, units, resolution levels, channels and intensity statistics.
+- nifti_header: a NIfTI file's header. dandi_read_text: small files (BIDS sidecars with acquisition
+  parameters, dataset_description.json, README, participants.tsv).
 Always look at the real data before writing code that reads it: paths, column names and shapes differ between
 dandisets, and often between sessions of one dandiset (check two or three files, not just one).
 
@@ -40,7 +51,7 @@ Environment:
 - The preview is cross-origin isolated (COEP: require-corp). fetch() of DANDI/S3 works, but a <video>, <audio> or
   <img> loading a file from another site (e.g. the archive's S3 bucket) is blocked unless it has
   crossOrigin="anonymous"; the browser then reports error 4 / "format not supported", which is misleading.
-  For videos use VideoPlayer from src/dandi (CORS mode, live status, real error, codec check: HEVC often
+  For videos use VideoPlayer from @figlets/lib1/dandi (CORS mode, live status, real error, codec check: HEVC often
   can't be decoded in the browser).
 - The app is published as static files under an arbitrary sub-path: relative URLs only, hash routes only,
   localStorage keys prefixed with "dd-". Do not create public/manifest.json (reserved).

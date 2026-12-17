@@ -1,4 +1,4 @@
-import { DandisetDescription, Loaded, useDandiset } from "../dandi";
+import { DandisetDescription, Loaded, useDandiset } from "@figlets/lib1/dandi";
 
 export function AboutPanel() {
   const meta = useDandiset();

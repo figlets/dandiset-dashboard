@@ -1,6 +1,7 @@
 // DANDI for the builder itself: searching dandisets, and the agent's data-exploration tools
 // (metadata, file listings, NWB structure and small reads). Runs in this page, not in the sandbox.
 import { RemoteH5 } from "@figlets/lib1/nwb";
+import { OmeZarr, percentileRange, readNiftiHeader, niftiXformName } from "@figlets/lib1/volume";
 
 const API = "https://api.dandiarchive.org/api";
 
@@ -291,4 +292,82 @@ export async function nwbReadText(dandisetId: string, version: string, ref: stri
   } else text = JSON.stringify(v)?.slice(0, 4000) ?? String(v);
   const attrs = Object.entries(info.attrs ?? {}).map(([k, val]) => `${k}=${attrText(val)}`).join("; ");
   return `${path}  shape [${shape.join("×") || "scalar"}] ${info.dtype ?? ""}${slice ? `, rows ${slice[0]}–${slice[1] - 1}` : ""}\nattributes: ${attrs || "(none)"}\nvalues:\n${text.slice(0, 8000)}`;
+}
+
+// ---- images: OME-Zarr and NIfTI (figlets' volume module) ----
+
+async function assetUrl(dandisetId: string, version: string, ref: string): Promise<{ assetId: string; url: string; path: string; size: number }> {
+  const assetId = await resolveAsset(dandisetId, version, ref);
+  const m = await get<{ contentUrl?: string[]; contentSize?: number; path?: string }>(`/assets/${assetId}/`);
+  const url = (m.contentUrl ?? []).find((u) => u.includes("s3.amazonaws.com")) ?? m.contentUrl?.[0];
+  if (!url) throw new Error("The asset has no download URL.");
+  return { assetId, url, path: m.path ?? ref, size: m.contentSize ?? 0 };
+}
+
+const fmtN = (x: number) => (Math.abs(x) >= 100 ? x.toFixed(0) : Math.abs(x) >= 1 ? x.toFixed(3) : x.toPrecision(3));
+
+/** An OME-Zarr image's format, axes, pyramid and channels, plus intensity statistics of its coarsest level. */
+export async function zarrInfoText(dandisetId: string, version: string, ref: string): Promise<string> {
+  const a = await assetUrl(dandisetId, version, ref);
+  const img = await OmeZarr.open(a.url);
+  const m = img.meta;
+  const sp = img.spatialAxes;
+  const lines = [
+    `${a.path} (asset ${a.assetId}, ${fmtBytes(a.size)})`,
+    `URL: ${m.url}  (dandiZarrUrl(asset.zarr) gives the same)`,
+    `Format: OME-NGFF ${m.omeVersion}, Zarr v${m.zarrVersion}${m.name ? `, name "${m.name}"` : ""}`,
+    `Axes: ${m.axes.map((x) => `${x.name} (${x.type ?? "?"}${x.unit ? `, ${x.unit}` : ""})`).join(", ")}`,
+    `Physical extent: ${sp.map((i) => { const [lo, hi] = img.extent(i); return `${m.axes[i].name} ${fmtN(lo)}..${fmtN(hi)}`; }).join(", ")}`,
+    `Levels (${m.levels.length}):`,
+    ...m.levels.map((l, i) => `  ${i}: shape ${l.shape.join("x")} ${l.dtype}, voxel ${l.scale.map(fmtN).join("x")}, chunks ${l.chunks.join("x")}${l.shards ? ` in shards ${l.shards.join("x")}` : ""}, ${l.codecs.join(" > ")}`),
+    m.channels.length > 1 || m.channels[0]?.window ? `Channels: ${m.channels.map((c) => `${c.label} #${c.color}${c.window ? ` window ${c.window.start}..${c.window.end}` : ""}`).join("; ")}` : "",
+    m.extraTransforms ? `Other coordinate transforms: ${JSON.stringify(m.extraTransforms).slice(0, 600)}` : "",
+  ];
+  const coarse = m.levels.length - 1;
+  const n = m.levels[coarse].shape.reduce((x, y) => x * y, 1);
+  if (n <= 8e6) {
+    try {
+      const sel = m.levels[coarse].shape.map((_, i) => (sp.includes(i) ? null : 0));
+      const { data } = await img.read(coarse, sel);
+      let min = Infinity, max = -Infinity, zeros = 0;
+      for (let i = 0; i < data.length; i++) {
+        const v = Number(data[i]);
+        if (v < min) min = v;
+        if (v > max) max = v;
+        if (v === 0) zeros++;
+      }
+      const q = (p: number) => percentileRange(data, p, p, false)[0];
+      lines.push(
+        `Intensities at level ${coarse}${sp.length < m.axes.length ? " (first time point / channel)" : ""}: min ${min}, max ${max}, ` +
+          `${((100 * zeros) / data.length).toFixed(1)}% zeros; percentiles 1% ${q(0.01)}, 25% ${q(0.25)}, 50% ${q(0.5)}, 75% ${q(0.75)}, 99% ${q(0.99)}, 99.9% ${q(0.999)}`,
+      );
+    } catch (e) {
+      lines.push(`(Could not read level ${coarse}: ${(e as Error)?.message ?? e})`);
+    }
+  }
+  return lines.filter(Boolean).join("\n");
+}
+
+export async function niftiHeaderText(dandisetId: string, version: string, ref: string): Promise<string> {
+  const a = await assetUrl(dandisetId, version, ref);
+  const h = await readNiftiHeader(a.url);
+  return [
+    `${a.path} (asset ${a.assetId}, ${fmtBytes(a.size)}): NIfTI-${h.version}`,
+    `dims ${h.dims.join("x")}, voxel ${h.pixdim.map(fmtN).join("x")} ${h.spatialUnit || "(units not set)"}${h.timeUnit ? `, time unit ${h.timeUnit}` : ""}`,
+    `datatype ${h.datatype} (${h.bitpix} bits)${h.sclSlope && (h.sclSlope !== 1 || h.sclInter) ? `, scaling x${h.sclSlope}+${h.sclInter}` : ""}`,
+    `qform ${niftiXformName(h.qformCode)}, sform ${niftiXformName(h.sformCode)}${h.sform ? `: ${h.sform.map((r) => `[${r.map(fmtN).join(", ")}]`).join(" ")}` : ""}`,
+    h.description ? `description: ${h.description}` : "",
+    "Only the header can be read in place (gzip); the voxels need the whole file. If the dandiset has the same image as OME-Zarr, view that.",
+  ].filter(Boolean).join("\n");
+}
+
+/** A small text file (JSON sidecar, TSV, README…), truncated. */
+export async function readTextText(dandisetId: string, version: string, ref: string, maxChars = 20000): Promise<string> {
+  const assetId = await resolveAsset(dandisetId, version, ref);
+  const r = await fetch(`${API}/assets/${assetId}/download/`);
+  if (!r.ok) throw new Error(`HTTP ${r.status} downloading the file`);
+  const n = Number(r.headers.get("content-length") ?? 0);
+  if (n > 20e6) throw new Error(`The file is too large to read as text (${fmtBytes(n)}).`);
+  const t = await r.text();
+  return t.length > maxChars ? t.slice(0, maxChars) + `\n…(truncated; ${t.length} characters in all)` : t;
 }

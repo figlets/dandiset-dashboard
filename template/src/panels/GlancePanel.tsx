@@ -1,4 +1,4 @@
-import { BarList, Loaded, SummaryStats, tally, useAssets, useDandiset, parsePath } from "../dandi";
+import { BarList, Loaded, SummaryStats, tally, useAssets, useDandiset, parsePath } from "@figlets/lib1/dandi";
 
 /** Headline numbers, plus how the files split by type. */
 export function GlancePanel() {

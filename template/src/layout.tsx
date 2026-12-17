@@ -1,13 +1,13 @@
 // What the dashboard shows. `overview` is the front page (the whole dandiset); `assetPage` is the page
 // for one file (usually one NWB session), opened from the files table or any link to #/asset/<asset_id>.
 // Each panel is a component in src/panels/ (overview) or src/session/ (one file).
-import type { PanelSpec } from "./dandi";
+import type { PanelSpec } from "@figlets/lib1/dandi";
 import { AboutPanel } from "./panels/AboutPanel";
 import { GlancePanel } from "./panels/GlancePanel";
 import { FilesPanel } from "./panels/FilesPanel";
 import { PeoplePanel } from "./panels/PeoplePanel";
 import { ResourcesPanel } from "./panels/ResourcesPanel";
-import { SessionInfoPanel } from "./session/SessionInfoPanel";
+import { FileInfoPanel } from "./session/FileInfoPanel";
 import { FileContentsPanel } from "./session/FileContentsPanel";
 
 export const overview: PanelSpec[] = [
@@ -22,7 +22,7 @@ export type AssetRef = { assetId: string; path?: string };
 
 export function assetPage(asset: AssetRef): PanelSpec[] {
   return [
-    { id: "session", title: "Session", span: 5, render: () => <SessionInfoPanel asset={asset} /> },
-    { id: "contents", title: "File contents", span: 7, render: () => <FileContentsPanel asset={asset} /> },
+    { id: "file", title: "File", span: 12, render: () => <FileInfoPanel asset={asset} /> },
+    { id: "contents", title: "Contents", span: 12, render: () => <FileContentsPanel asset={asset} /> },
   ];
 }

@@ -1,4 +1,4 @@
-/* Page chrome. Panel content styles live with the components (src/dandi/dandi.css) or next to each panel. */
+/* Page chrome. Panel content styles live with the components (@figlets/lib1/dandi and /volume) or next to each panel. */
 body { margin: 0; min-height: 100vh; }
 .dash { max-width: 1480px; margin: 0 auto; padding: 16px 18px 28px; display: flex; flex-direction: column; gap: 12px; }
 .dash-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; padding: 4px 2px 6px; }

@@ -191,6 +191,9 @@ const TOOL_LABELS: Record<string, string> = {
   dandi_asset_info: "Read file metadata",
   nwb_tree: "Read NWB structure",
   nwb_read: "Read NWB data",
+  zarr_info: "Read OME-Zarr image",
+  nifti_header: "Read NIfTI header",
+  dandi_read_text: "Read",
 };
 
 /** A screenshot the agent took of the preview (added automatically after view_preview). */
@@ -225,6 +228,7 @@ function ToolRow({ call, result, live }: { call: ToolCall; result?: string; live
       args.path ??
       args.command ??
       args.glob ??
+      (["zarr_info", "nifti_header", "dandi_read_text"].includes(call.function.name) ? String(args.asset ?? "").split("/").pop() : undefined) ??
       (call.function.name === "nwb_tree" ? `${String(args.asset ?? "").slice(0, 8)}… ${args.root ?? ""}` : undefined) ??
       (call.function.name === "interact_preview" ? [args.action, args.ref ?? args.selector, args.text].filter(Boolean).join(" ") : "");
   } catch {

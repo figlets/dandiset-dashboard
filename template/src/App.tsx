@@ -2,7 +2,7 @@
 // src/layout.tsx; this file rarely needs to change.
 import { useEffect } from "react";
 import { DASHBOARD } from "./dashboard.config";
-import { DandisetContext, DashboardGrid, dandisetUrl, neurosiftDandisetUrl, overviewHref, useDandiset, useRoute } from "./dandi";
+import { DandisetContext, DashboardGrid, dandisetUrl, neurosiftDandisetUrl, overviewHref, useDandiset, useRoute } from "@figlets/lib1/dandi";
 import { assetPage, overview } from "./layout";
 
 export default function App() {

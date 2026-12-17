@@ -3,7 +3,7 @@
 // this tab: on the sandbox (files, shell, preview) or against the DANDI API.
 import { runtime } from "./runtime";
 import { formatSnapshot, interactPreview, screenshotPreview, snapshotPreview, type InteractArgs } from "./preview";
-import { assetMetaText, dandisetInfoText, listAssetsText, nwbReadText, nwbTreeText } from "./dandi";
+import { assetMetaText, dandisetInfoText, listAssetsText, niftiHeaderText, nwbReadText, nwbTreeText, readTextText, zarrInfoText } from "./dandi";
 
 export interface ToolDef {
   name: string;
@@ -119,6 +119,24 @@ export const TOOLS: ToolDef[] = [
       ["asset", "path"],
     ),
   },
+  {
+    name: "zarr_info",
+    description:
+      "An OME-Zarr image of the dandiset (asset path ends in .ome.zarr), read remotely: format (NGFF and Zarr version), axes with units, physical extent, " +
+      "every resolution level (shape, dtype, voxel size, chunks, shards, compression), channels, and intensity statistics of the coarsest level (for display contrast).",
+    parameters: obj({ asset: str("asset_id (preferred) or a path/glob of this dashboard's dandiset") }, ["asset"]),
+  },
+  {
+    name: "nifti_header",
+    description: "The header of a NIfTI file (.nii / .nii.gz) of the dandiset: dimensions, voxel size, data type, scaling, qform/sform orientation.",
+    parameters: obj({ asset: str("asset_id (preferred) or a path/glob") }, ["asset"]),
+  },
+  {
+    name: "dandi_read_text",
+    description:
+      "The text of a small file of the dandiset: BIDS sidecar JSONs (acquisition parameters), dataset_description.json, README, participants.tsv, samples.tsv, CHANGES… Truncated to max_chars.",
+    parameters: obj({ asset: str("asset_id (preferred) or a path/glob"), max_chars: num("default 20000") }, ["asset"]),
+  },
 ];
 
 export const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
@@ -208,6 +226,12 @@ export async function executeTool(name: string, args: Record<string, any>, ctx: 
           result: await nwbReadText(ctx.dandisetId, ctx.version, String(args.asset), String(args.path), Number(args.start) || 0, Number(args.count) || 20),
           changed: false,
         };
+      case "zarr_info":
+        return { result: await zarrInfoText(ctx.dandisetId, ctx.version, String(args.asset)), changed: false };
+      case "nifti_header":
+        return { result: await niftiHeaderText(ctx.dandisetId, ctx.version, String(args.asset)), changed: false };
+      case "dandi_read_text":
+        return { result: await readTextText(ctx.dandisetId, ctx.version, String(args.asset), Math.min(Number(args.max_chars) || 20000, 100000)), changed: false };
       default:
         return { result: `Error: unknown tool "${name}"`, changed: false };
     }

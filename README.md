@@ -76,9 +76,11 @@ own (`cd template && npm install && npm run dev` shows the starter dashboard for
 
 - `src/layout.tsx`: which panels appear on the overview and on a file's page (12-column grid).
 - `src/panels/`, `src/session/`: one component per panel.
-- `src/dandi/`: reusable building blocks: DANDI API client and hooks (`useDandiset`, `useAssets`,
-  `useNwb`…), the panel grid, stat tiles, bar lists, an asset table, NWB tree and session info. **These are
-  candidates for a `dandi` module in @figlets/lib1**; the agent adds new reusable pieces here.
+- The building blocks are in the figlets library: `@figlets/lib1/dandi` (DANDI API client and hooks,
+  panel grid, stat tiles, asset table, NWB views, video player, BIDS files, `AssetPreview` for any file)
+  and `@figlets/lib1/volume` (OME-Zarr images in an orthogonal slice viewer, NIfTI headers). See
+  [lib1's catalog](https://github.com/figlets/lib1/blob/main/docs/catalog.md) and the example
+  dashboard `examples/dandiset-mri` there.
 
 ## The agent's tools
 
@@ -87,7 +89,9 @@ Shared by both backends ([`src/lib/tools.ts`](src/lib/tools.ts)):
 - Sandbox: `list_files`, `read_file`, `write_file`, `edit_file`, `delete_file`, `run_command`,
   `get_dev_server_logs`, `view_preview` (text outline + screenshot), `interact_preview`.
 - Data (run in the page): `dandi_dandiset_info`, `dandi_list_assets`, `dandi_asset_info`, `nwb_tree`
-  (an NWB file's structure via figlets' `RemoteH5`), `nwb_read` (a few values of a dataset).
+  (an NWB file's structure via figlets' `RemoteH5`), `nwb_read` (a few values of a dataset), `zarr_info`
+  (an OME-Zarr image's pyramid, axes, channels and intensities), `nifti_header`, `dandi_read_text`
+  (sidecars, README, TSVs).
 
 ## Run
 

@@ -1,4 +1,4 @@
-import { Contributors, Loaded, useDandiset } from "../dandi";
+import { Contributors, Loaded, useDandiset } from "@figlets/lib1/dandi";
 
 export function PeoplePanel() {
   const meta = useDandiset();

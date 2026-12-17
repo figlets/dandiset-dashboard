@@ -1,11 +1,10 @@
-import { Empty, NwbTree, VideoPlayer } from "../dandi";
+import { AssetPreview } from "@figlets/lib1/dandi";
 import type { AssetRef } from "../layout";
 
-const VIDEO = /\.(mp4|m4v|mov|webm)$/i;
-
-/** An NWB file's groups and datasets (click a group to expand it), or a video file's player. */
+/**
+ * The file itself, shown the best way its type allows: an NWB file's contents tree, an OME-Zarr image in
+ * a slice viewer, a NIfTI header, a video, JSON/TSV/Markdown text.
+ */
 export function FileContentsPanel({ asset }: { asset: AssetRef }) {
-  if (asset.path && VIDEO.test(asset.path)) return <VideoPlayer assetId={asset.assetId} />;
-  if (asset.path && !asset.path.endsWith(".nwb")) return <Empty>Only NWB and video files can be shown here.</Empty>;
-  return <NwbTree assetId={asset.assetId} />;
+  return <AssetPreview assetId={asset.assetId} path={asset.path} />;
 }

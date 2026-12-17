@@ -8,10 +8,13 @@ browser, straight from the DANDI API and the files on S3; there is no server.
 | `src/dashboard.config.ts` | the dandiset id, version and an optional title | rarely |
 | `src/layout.tsx` | **which panels appear, in what order and size**: `overview` (front page) and `assetPage(asset)` (one file) | yes |
 | `src/panels/*.tsx` | one component per overview panel | yes: add, edit, remove |
-| `src/session/*.tsx` | one component per panel of a file's page (usually an NWB session) | yes |
-| `src/dandi/` | reusable building blocks (DANDI API, hooks, grid, tables, NWB tree…) | add new reusable pieces here |
+| `src/session/*.tsx` | one component per panel of a file's page (NWB session, image, video…) | yes |
 | `src/App.tsx` | shell: header, routing, grid | only for page-level changes |
 | `src/styles.css` | page chrome | |
+
+The building blocks come from the figlets library: `@figlets/lib1/dandi` (DANDI API, hooks, grid,
+tables, BIDS files, file previews) and `@figlets/lib1/volume` (OME-Zarr and NIfTI images). Components
+you write that other dashboards could reuse go in `src/lib/` (they may move into figlets later).
 
 ## Panels
 
@@ -31,29 +34,35 @@ question about the data ("How many sessions per subject?", "What does one trial 
 
 ## Data
 
-Everything below is exported from `src/dandi` (`import { … } from "../dandi"`):
+From `@figlets/lib1/dandi` (full list with props: `node_modules/@figlets/lib1/docs/catalog.md`,
+section "dandi"; how-to: `docs/recipes.md` sections 11 and 12):
 
 - `useDandiset()`: the version's metadata (`name`, `description`, `contributor`, `assetsSummary` with
   species, approach, measurement techniques, `relatedResource`, …).
-- `useAssets({ glob?, max? })`: every file (`asset_id`, `path`, `size`), paged; `progress` while loading.
+- `useAssets({ glob?, max? })`: every file (`asset_id`, `path`, `size`, `zarr` for Zarr assets), paged;
+  `progress` while loading. `parsePath(path)`: BIDS entities (`subject`, `session`, `suffix`, `ext`,
+  `entities` such as `sample`, `stain`). `findAsset(assets, pattern)`.
 - `useAssetMeta(assetId)`: one file's DANDI metadata (subject, session, techniques, contentUrl).
-- `parsePath(path)`: BIDS-style entities from a path: `subject`, `session`, `suffix`, `ext`, `entities`.
 - `useNwb(assetId)` / `openNwb(assetId)`: a figlets `RemoteH5` for an NWB file (range requests in
-  workers): `read(path, {slice})`, `tryRead(path)`, `info(path)` (kind, shape, dtype, attrs),
-  `keys(path)`, `refs(path)`. `useNwbValue(assetId, path)` reads one small dataset.
-- `useAsync(fn, deps)`: any other async work, as `{data, error, loading}`.
-- `Loaded`: renders a spinner, the error, or its children with the data.
+  workers): `read(path, {slice})`, `tryRead(path)`, `info(path)`, `keys(path)`, `refs(path)`.
+  `useNwbValue(assetId, path)` reads one small dataset.
+- Small files: `useAssetJson(id)`, `useAssetText(id)`, `parseTsv`; views `JsonView`, `TsvTable`,
+  `MarkdownText`, and `BidsDatasetInfo` (dataset_description, README, participants).
+- `useAsync(fn, deps)`: any other async work, as `{data, error, loading}`; `Loaded` renders a spinner,
+  the error, or its children with the data.
 - Components: `DashboardGrid`, `StatTiles`, `SummaryStats`, `BarList` + `tally`, `KeyValue`, `Tags`,
-  `AssetTable` (sortable, filterable, click opens the file's page), `DandisetDescription`,
-  `Contributors`, `RelatedResources`, `NwbTree`, `NwbSessionInfo`, `Spinner`, `Empty`.
-- `VideoPlayer({ assetId })`: a video file (MP4) with its live status, the real error if it fails, the
-  codec and whether this browser can decode it, size, frame count and a direct link; `onVideo` gives you
-  the `<video>` element (e.g. to sync it with the figlets clock). `mp4Info(url, size)` reads the codec,
-  size, frames and duration from an MP4's header.
+  `AssetTable`, `DandisetDescription`, `Contributors`, `RelatedResources`, `NwbTree`, `NwbSessionInfo`,
+  `VideoPlayer`, `AssetPreview` (any file by type), `OmeZarrGallery`, `Spinner`, `Empty`.
 - Links: `assetHref(asset)` (a file's page, `#/asset/<id>`), `neurosiftUrl(...)`, `dandisetUrl(...)`.
 
-Read big things lazily: list assets once (cached), open NWB files only when a page needs them, read
-slices of large datasets (`read(path, { slice: [0, 10000] })`), never whole recordings.
+Images, from `@figlets/lib1/volume`: `useOmeZarr(dandiZarrUrl(asset.zarr))` opens an OME-Zarr image
+(Zarr v2/v3, NGFF 0.4–0.6); `VolumeViewer` shows it in orthogonal slice views (pass
+`upAxes={["z","y"]}` for RAS anatomical images); `OmeZarrInfo` lists its pyramid; `VolumeThumbnail`;
+`readNiftiHeader(url)` + `NiftiInfo` for NIfTI files (only the header can be read in place).
+A complete example: `node_modules/@figlets/lib1/examples/dandiset-mri` (an MRI OME-Zarr dandiset).
+
+Read big things lazily: list assets once (cached), open NWB files and images only on the pages that
+need them, read slices of large datasets (`read(path, { slice: [0, 10000] })`), never whole recordings.
 
 ## Files from other sites (videos, images, audio)
 
@@ -61,7 +70,7 @@ The page runs cross-origin isolated (COEP) in the builder's preview. `fetch()` o
 but a `<video>`, `<audio>` or `<img>` whose file is on another site (such as the archive's S3 bucket) is
 **blocked unless it is requested in CORS mode**: set `crossOrigin="anonymous"` (the archive allows it).
 Without it the browser reports error 4 ("format not supported"), which looks like a codec problem but
-isn't. `VideoPlayer` does this for you. Also check the codec: some cameras record HEVC (H.265), which
+isn't. `VideoPlayer` and `AssetPreview` do this for you. Also check the codec: some cameras record HEVC (H.265), which
 many browsers can't decode; `VideoPlayer` says so.
 
 ## figlets (@figlets/lib1)

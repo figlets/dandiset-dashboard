@@ -6,3 +6,4 @@ helper/dist
 public/helper
 template/node_modules
 template/dist
+public/dev

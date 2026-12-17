@@ -1,4 +1,4 @@
-import { AssetTable, Loaded, useAssets } from "../dandi";
+import { AssetTable, Loaded, useAssets } from "@figlets/lib1/dandi";
 
 export function FilesPanel() {
   const assets = useAssets();
