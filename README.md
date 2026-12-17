@@ -1,5 +1,12 @@
 # Dandiset Dashboard
 
+> **This repository is a snapshot and is no longer developed.** Work continues in
+> [**Figlets Studio**](https://github.com/figlets/figlets-studio)
+> ([open it](https://figlets.github.io/figlets-studio/)), which started as a fork of this project with its
+> history and grows it from dandisets to dashboards about any subject. The site below keeps working as it
+> is; dashboards made here stay in this site's browser storage (Figlets Studio keeps its own), and
+> dashboards published from here to figpack can be imported into Figlets Studio.
+
 Interactive dashboards for [DANDI](https://dandiarchive.org) datasets, designed by an AI agent and refined
 by chatting with it. Everything runs in the browser.
 
