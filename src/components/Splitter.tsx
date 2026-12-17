@@ -1,6 +1,6 @@
 // Draggable dividers between panes. Sizes are remembered in this browser; double-click a divider (or press
 // Home) to go back to the default; arrow keys move it too.
-import { useCallback, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 
 const KEY = "dandiset-dashboard:layout";
 
@@ -12,14 +12,27 @@ function readAll(): Record<string, number> {
   }
 }
 
-/** A size (px) remembered under `name`; returns [size, set, reset]. */
+/**
+ * A size (px) remembered under `name`; returns [size, set, reset]. Until the user sets one, the size is
+ * `initial()`, recomputed when the window is resized (so a default can depend on the window's size).
+ */
 export function useStoredSize(name: string, initial: () => number): [number, (v: number) => void, () => void] {
+  const [stored, setStored] = useState(() => typeof readAll()[name] === "number");
   const [size, setSize] = useState(() => {
     const v = readAll()[name];
     return typeof v === "number" && Number.isFinite(v) ? v : initial();
   });
+  const initialRef = useRef(initial);
+  initialRef.current = initial;
+  useEffect(() => {
+    if (stored) return;
+    const on = () => setSize(initialRef.current());
+    window.addEventListener("resize", on);
+    return () => window.removeEventListener("resize", on);
+  }, [stored]);
   const save = useCallback(
     (v: number) => {
+      setStored(true);
       setSize(v);
       try {
         localStorage.setItem(KEY, JSON.stringify({ ...readAll(), [name]: Math.round(v) }));
@@ -30,7 +43,8 @@ export function useStoredSize(name: string, initial: () => number): [number, (v:
     [name],
   );
   const reset = useCallback(() => {
-    setSize(initial());
+    setStored(false);
+    setSize(initialRef.current());
     try {
       const all = readAll();
       delete all[name];
@@ -38,7 +52,6 @@ export function useStoredSize(name: string, initial: () => number): [number, (v:
     } catch {
       /* storage unavailable */
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [name]);
   return [size, save, reset];
 }

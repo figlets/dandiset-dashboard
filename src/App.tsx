@@ -37,7 +37,8 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const rt = useSyncExternalStore(runtime.subscribe, runtime.getState);
   // Pane sizes (drag the dividers; remembered in this browser)
-  const [sidebarW, setSidebarW, resetSidebarW] = useStoredSize("sidebar", () => 220);
+  // The sidebar starts at its narrowest unless the window has ample room.
+  const [sidebarW, setSidebarW, resetSidebarW] = useStoredSize("sidebar", () => (window.innerWidth >= 1500 ? 220 : 150));
   const [chatW, setChatW, resetChatW] = useStoredSize("chat", () => 400);
   const [previewH, setPreviewH, resetPreviewH] = useStoredSize("previewHeight", () => Math.round(window.innerHeight * 0.5));
   const link = useSyncExternalStore(helper.subscribe, helper.getState);
